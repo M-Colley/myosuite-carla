@@ -33,13 +33,17 @@ from __future__ import annotations
 
 import fnmatch
 import math
-from collections.abc import Callable
+import warnings
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any
 
 import mujoco
 import numpy as np
+from numpy.typing import NDArray
 
+from ._myo_sim import require_myo_sim
 from .cockpit import CockpitConfig, PedalConfig, SteeringConfig, add_cockpit
 from .inputs import (
     Binding,
@@ -62,8 +66,8 @@ SEATED_POSTURE: dict[str, float] = {
     "hip_adduction_l": -0.1,
     "knee_angle_r": 1.25,
     "knee_angle_l": 1.25,
-    "elv_angle_r": 1.472,
-    "elv_angle_l": 1.472,
+    "elv_angle_r": 1.40,
+    "elv_angle_l": 1.40,
     "shoulder_elv_r": 0.7491,
     "shoulder_elv_l": 0.7491,
     "shoulder_rot_r": 0.3139,
@@ -71,6 +75,11 @@ SEATED_POSTURE: dict[str, float] = {
     "pro_sup_r": -0.0585,
     "pro_sup_l": -0.0585,
 }
+_GH_POSTURE_KEYS: frozenset[str] = frozenset(
+    f"{coord}_{side}"
+    for side in ("r", "l")
+    for coord in ("elv_angle", "shoulder_elv", "shoulder_rot")
+)
 #: Free joints left to muscles; every other independent joint is locked.
 FREE_JOINT_PREFIXES = (
     "ankle_angle_",
@@ -90,37 +99,14 @@ ELBOW_FLEXORS = ("BIClong", "BICshort", "BRA", "BRD")
 ELBOW_EXTENSORS = ("TRIlong", "TRIlat", "TRImed", "ANC")
 PLANTARFLEXORS = ("soleus", "gasmed", "gaslat")
 
-# The revised MyoHand splits the first dorsal interosseous into two heads.
-# Source: myo_sim PR 147, models/arm/README.md (intrinsic muscle names).
-_REVISED_INTRINSICS = {
-    "RI2": ("DI1d", "DI1s"),
-    "UI_UB2": ("PI1",),
-    "LU_RB2": ("LUM1",),
-    "RI5": ("PI3",),
-    "UI_UB5": ("ADM",),
-    "LU_RB5": ("LUM4",),
-}
-
 
 def _actuator_ids(model: mujoco.MjModel, names: tuple[str, ...]) -> list[int]:
-    """Resolve the released names or their revised MyoHand equivalents."""
-    indices = []
-    for name in names:
-        index = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_ACTUATOR, name)
-        if index >= 0:
-            indices.append(index)
-            continue
-        if name.endswith(("_l", "_r")):
-            muscle, side = name.rsplit("_", 1)
-        else:
-            muscle, side = name, "r"
-        revised = _REVISED_INTRINSICS.get(muscle, (muscle,))
-        indices.extend(model.actuator(f"{alias}_{side}").id for alias in revised)
-    return indices
+    """Resolve ``myo_sim >= 0.3.0`` muscle actuator indices by name."""
+    return [int(model.actuator(name).id) for name in names]
 
 
 def _side(names: tuple[str, ...], side: str) -> tuple[str, ...]:
-    return tuple(name if side == "r" else f"{name}_l" for name in names)
+    return tuple(f"{name}_{side}" for name in names)
 
 
 @dataclass(frozen=True)
@@ -148,20 +134,20 @@ class FingerControl:
 
 FINGER_CONTROLS: dict[str, FingerControl] = {
     "gear": FingerControl(
-        ("FDS2", "FDP2"),
-        ("EIP", "EDC2"),
+        ("FDS2_r", "FDP2_r"),
+        ("EIP_r", "EDC2_r"),
         "distph2_coll_r",
         ("distph2_r", "midph2_r"),
         "thirdmc_r",
-        ("RI2", "UI_UB2", "LU_RB2"),
+        ("DI1d_r", "DI1s_r", "PI1_r", "LUM1_r"),
     ),
     "reverse": FingerControl(
-        ("FDS5", "FDP5"),
-        ("EDM", "EDC5"),
+        ("FDS5_r", "FDP5_r"),
+        ("EDM_r", "EDC5_r"),
         "5distph_coll_r",
         ("distph5_r", "midph5_r"),
         "thirdmc_r",
-        ("RI5", "UI_UB5", "LU_RB5"),
+        ("PI3_r", "ADM_r", "LUM4_r"),
     ),
     "park": FingerControl(
         ("FDS2_l", "FDP2_l"),
@@ -169,7 +155,7 @@ FINGER_CONTROLS: dict[str, FingerControl] = {
         "distph2_coll_l",
         ("distph2_l", "midph2_l"),
         "thirdmc_l",
-        ("RI2_l", "UI_UB2_l", "LU_RB2_l"),
+        ("DI1d_l", "DI1s_l", "PI1_l", "LUM1_l"),
     ),
 }
 
@@ -289,38 +275,82 @@ class FullBodyDriverConfig:
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive")
+        if self.press_excitation > 1:
+            raise ValueError("press_excitation must be an excitation in (0, 1]")
         steps = self.control_dt / self.timestep
         if not math.isclose(steps, round(steps), rel_tol=0, abs_tol=1e-9):
             raise ValueError("control_dt must be a whole number of timesteps")
+        if any(isinstance(value, bool) for value in self.seat_offset):
+            raise ValueError("seat_offset must contain three finite numbers")
         offset = tuple(float(value) for value in self.seat_offset)
         if len(offset) != 3 or not all(math.isfinite(value) for value in offset):
             raise ValueError("seat_offset must contain three finite numbers")
         object.__setattr__(self, "seat_offset", offset)
-        for name in ("switch_hold", "paddle_hold"):
+        if any(isinstance(value, bool) for value in self.elbow_gains):
+            raise ValueError("elbow_gains must contain three finite non-negative gains")
+        gains = tuple(float(value) for value in self.elbow_gains)
+        if len(gains) != 3 or not all(
+            math.isfinite(value) and value >= 0 for value in gains
+        ):
+            raise ValueError("elbow_gains must contain three finite non-negative gains")
+        object.__setattr__(self, "elbow_gains", gains)
+        for name in ("switch_hold", "paddle_hold", "steering_feel"):
             value = getattr(self, name)
-            if not math.isfinite(value) or value < 0:
+            if isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and non-negative")
-        if not math.isfinite(self.steering_feel) or self.steering_feel < 0:
-            raise ValueError("steering_feel must be finite and non-negative")
-        for name in ("release_tone", "finger_release_tone", "finger_intrinsic_ratio"):
-            if not 0 <= getattr(self, name) <= 1:
+        for name in (
+            "release_tone",
+            "finger_release_tone",
+            "finger_intrinsic_ratio",
+            "elbow_tone",
+        ):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not math.isfinite(value)
+                or not 0 <= value <= 1
+            ):
                 raise ValueError(f"{name} must be an excitation in [0, 1]")
-        if not 1 <= self.max_gear < 2**31:
+        for name in (
+            "prune_locked_muscles",
+            "vehicle_loads",
+            "reverse_requires_brake",
+            "fatigue",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} must be a boolean")
+        if (
+            isinstance(self.max_gear, bool)
+            or not isinstance(self.max_gear, int)
+            or not 1 <= self.max_gear < 2**31
+        ):
             raise ValueError("max_gear must be a positive signed 32-bit integer")
-        if not math.isfinite(self.strength) or not 0 < self.strength <= 2:
+        if (
+            isinstance(self.strength, bool)
+            or not math.isfinite(self.strength)
+            or not 0 < self.strength <= 2
+        ):
             raise ValueError("strength must be in (0, 2]")
+        if any(isinstance(scale, bool) for _, scale in self.muscle_strength):
+            raise ValueError("muscle_strength scales must be in (0, 2]")
         pairs = tuple((str(name), float(scale)) for name, scale in self.muscle_strength)
         if any(not math.isfinite(scale) or not 0 < scale <= 2 for _, scale in pairs):
             raise ValueError("muscle_strength scales must be in (0, 2]")
         object.__setattr__(self, "muscle_strength", pairs)
         if self.fatigue_sex not in (None, "F", "M"):
             raise ValueError("fatigue_sex must be 'F', 'M' or None")
-        if not math.isfinite(self.initial_fatigue) or not 0 <= self.initial_fatigue < 1:
+        if (
+            isinstance(self.initial_fatigue, bool)
+            or not math.isfinite(self.initial_fatigue)
+            or not 0 <= self.initial_fatigue < 1
+        ):
             raise ValueError("initial_fatigue must be in [0, 1)")
         for name in ("motor_noise_signal", "motor_noise_constant"):
             value = getattr(self, name)
-            if not math.isfinite(value) or value < 0:
+            if isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and non-negative")
+        if any(isinstance(angle, bool) for _, angle in self.posture):
+            raise ValueError("posture angles must be finite")
         posture = tuple((str(name), float(angle)) for name, angle in self.posture)
         if any(not math.isfinite(angle) for _, angle in posture):
             raise ValueError("posture angles must be finite")
@@ -369,10 +399,15 @@ class DriverIntent:
             "reverse_finger",
             "park_finger",
         ):
-            value = float(getattr(self, name))
+            raw = getattr(self, name)
+            if isinstance(raw, bool):
+                raise ValueError(f"{name} must be a finite excitation in [0, 1]")
+            value = float(raw)
             if not math.isfinite(value) or not 0 <= value <= 1:
                 raise ValueError(f"{name} must be a finite excitation in [0, 1]")
             object.__setattr__(self, name, value)
+        if isinstance(self.steer, bool):
+            raise ValueError("steer must be a finite offset within 0.5 rad")
         steer = float(self.steer)
         if not math.isfinite(steer) or abs(steer) > 0.5:
             raise ValueError("steer must be a finite offset within 0.5 rad")
@@ -389,12 +424,20 @@ class _PressEdges:
     must sample during each press, as ``CarlaBridge`` does every frame.
     """
 
-    def __init__(self, sensor: str, travel: float, hold_samples: int = 1) -> None:
+    def __init__(
+        self,
+        sensor: str,
+        travel: float,
+        hold_samples: int = 1,
+        *,
+        sensor_adr: int | None = None,
+    ) -> None:
         if isinstance(hold_samples, bool) or int(hold_samples) < 1:
             raise ValueError("hold_samples must be a positive integer")
         self.sensor = sensor
         self.travel = float(travel)
         self.hold_samples = int(hold_samples)
+        self._sensor_adr = sensor_adr
         self._pressed = False
         self._held = 0
         self._last_time: float | None = None
@@ -408,7 +451,13 @@ class _PressEdges:
         if time == self._last_time:
             return False
         self._last_time = time
-        fraction = float(data.sensor(self.sensor).data[0]) / self.travel
+        sensordata = getattr(data, "sensordata", None)
+        raw = (
+            float(sensordata[self._sensor_adr])
+            if sensordata is not None and self._sensor_adr is not None
+            else float(data.sensor(self.sensor).data[0])
+        )
+        fraction = raw / self.travel
         if fraction > 0.6 and not self._pressed:
             self._held += 1
             if self._held >= self.hold_samples and allowed:
@@ -433,9 +482,15 @@ class SequentialShifter(_PressEdges):
     """
 
     def __init__(
-        self, sensor: str, travel: float, max_gear: int, hold_samples: int = 1
+        self,
+        sensor: str,
+        travel: float,
+        max_gear: int,
+        hold_samples: int = 1,
+        *,
+        sensor_adr: int | None = None,
     ) -> None:
-        super().__init__(sensor, travel, hold_samples)
+        super().__init__(sensor, travel, hold_samples, sensor_adr=sensor_adr)
         self.max_gear = int(max_gear)
         self.reset()
 
@@ -479,8 +534,9 @@ class LatchingSwitch(_PressEdges):
         *,
         hold_samples: int = 1,
         interlock: Callable[[mujoco.MjModel, mujoco.MjData], bool] | None = None,
+        sensor_adr: int | None = None,
     ) -> None:
-        super().__init__(sensor, travel, hold_samples)
+        super().__init__(sensor, travel, hold_samples, sensor_adr=sensor_adr)
         self.interlock = interlock
         self.reset()
 
@@ -515,6 +571,8 @@ class _Reflex:
         self.dof = int(model.jnt_dofadr[index])
         self.flexors = _actuator_ids(model, flexors)
         self.extensors = _actuator_ids(model, extensors)
+        self._flexor_ids: NDArray[np.intp] = np.asarray(self.flexors, dtype=np.intp)
+        self._extensor_ids: NDArray[np.intp] = np.asarray(self.extensors, dtype=np.intp)
         self.gains = gains
         self.tone = tone
         self.setpoint = 0.0
@@ -523,10 +581,10 @@ class _Reflex:
     def apply(self, data: mujoco.MjData, setpoint: float, dt: float) -> None:
         kp, ki, kd = self.gains
         error = setpoint - float(data.qpos[self.qpos])
-        self.integral = float(np.clip(self.integral + error * dt, -0.1, 0.1))
+        self.integral = max(-0.1, min(0.1, self.integral + error * dt))
         drive = kp * error + ki * self.integral - kd * float(data.qvel[self.dof])
-        data.ctrl[self.flexors] = np.clip(self.tone + drive, 0.0, 1.0)
-        data.ctrl[self.extensors] = np.clip(self.tone - drive, 0.0, 1.0)
+        data.ctrl[self._flexor_ids] = max(0.0, min(1.0, self.tone + drive))
+        data.ctrl[self._extensor_ids] = max(0.0, min(1.0, self.tone - drive))
 
 
 def _frame(y_axis: np.ndarray, x_hint: np.ndarray) -> tuple[float, float, float, float]:
@@ -561,8 +619,99 @@ def _find_body(spec: mujoco.MjSpec, name: str) -> mujoco.MjsBody:
     raise KeyError(f"body does not exist: {name!r}")
 
 
-def _posture(config: FullBodyDriverConfig) -> dict[str, float]:
+def _find_joint(spec: mujoco.MjSpec, name: str) -> mujoco.MjsJoint:
+    """Find a joint by iteration; MuJoCo 3.6 name lookup misses attached specs."""
+    for joint in spec.joints:
+        if joint.name == name:
+            return joint
+    raise KeyError(f"joint does not exist: {name!r}")
+
+
+@contextmanager
+def _suppress_empty_prefix_warning() -> Iterator[None]:
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="Attaching a spec with an empty prefix.*",
+            category=UserWarning,
+        )
+        yield
+
+
+def _compile(spec: mujoco.MjSpec) -> mujoco.MjModel:
+    with _suppress_empty_prefix_warning():
+        return spec.compile()
+
+
+_RAW_BODY_CACHE: tuple[str | None, Any, mujoco.MjSpec] | None = None
+
+
+def _load_raw_body_spec() -> mujoco.MjSpec:
+    global _RAW_BODY_CACHE
+    myo_sim = require_myo_sim()
+    origin = getattr(myo_sim, "__file__", None)
+    loader = myo_sim.load_spec
+    if (
+        _RAW_BODY_CACHE is None
+        or _RAW_BODY_CACHE[0] != origin
+        or _RAW_BODY_CACHE[1] is not loader
+    ):
+        with _suppress_empty_prefix_warning():
+            _RAW_BODY_CACHE = (origin, loader, loader("myofullbody"))
+    return _RAW_BODY_CACHE[2].copy()
+
+
+def _posture(
+    config: FullBodyDriverConfig, model: mujoco.MjModel | None = None
+) -> dict[str, float]:
+    del model
     return {**SEATED_POSTURE, **dict(config.posture)}
+
+
+def _scalar_posture(posture: dict[str, float]) -> dict[str, float]:
+    return {
+        name: value for name, value in posture.items() if name not in _GH_POSTURE_KEYS
+    }
+
+
+def _lock_glenohumeral_posture(spec: mujoco.MjSpec, posture: dict[str, float]) -> None:
+    """Bake clinical Holzbaur shoulder angles into ``humerus_{r,l}`` frames."""
+    from myo_sim.physics.gh_kinematics import holzbaur_to_gh_quat  # type: ignore[import-untyped]
+
+    rot: NDArray[np.float64] = np.zeros(9, dtype=np.float64)
+    q_locked: NDArray[np.float64] = np.zeros(4, dtype=np.float64)
+    for side in ("r", "l"):
+        q_gh = np.asarray(
+            holzbaur_to_gh_quat(
+                posture[f"elv_angle_{side}"],
+                posture[f"shoulder_elv_{side}"],
+                posture[f"shoulder_rot_{side}"],
+                side=side,
+            ),
+            dtype=float,
+        )
+        mujoco.mju_quat2Mat(rot, q_gh)
+        r_gh = rot.reshape(3, 3)
+        humerus = _find_body(spec, f"humerus_{side}")
+        mujoco.mju_mulQuat(q_locked, np.asarray(humerus.quat, dtype=float), q_gh)
+        humerus.quat = q_locked.copy()
+        for joint in humerus.joints:
+            if joint.type == mujoco.mjtJoint.mjJNT_SLIDE:
+                joint.axis = r_gh.T @ np.asarray(joint.axis, dtype=float)
+
+
+def _is_muscle_actuator(actuator: mujoco.MjsActuator) -> bool:
+    return bool(
+        actuator.dyntype == mujoco.mjtDyn.mjDYN_MUSCLE
+        or actuator.gaintype == mujoco.mjtGain.mjGAIN_MUSCLE
+    )
+
+
+def _scale_dgf_userdata(actuator: mujoco.MjsActuator, scale: float) -> None:
+    if len(actuator.userdata) >= 2 and float(actuator.userdata[0]) in (1.0, 2.0):
+        userdata = np.array(actuator.userdata, dtype=float)
+        userdata[1] *= scale
+        actuator.userdata = userdata
 
 
 def _scale_strength(spec: mujoco.MjSpec, config: FullBodyDriverConfig) -> None:
@@ -570,33 +719,55 @@ def _scale_strength(spec: mujoco.MjSpec, config: FullBodyDriverConfig) -> None:
     from myosuite.core.muscle_conditions import apply_sarcopenia_to_spec
 
     # Also resolves automatic peak forces into explicit, scalable values.
-    apply_sarcopenia_to_spec(spec, force_scale=config.strength)
+    with _suppress_empty_prefix_warning():
+        apply_sarcopenia_to_spec(spec, force_scale=config.strength)
+    if config.strength != 1.0:
+        for actuator in spec.actuators:
+            if _is_muscle_actuator(actuator):
+                _scale_dgf_userdata(actuator, config.strength)
     for pattern, scale in config.muscle_strength:
         matched = [
             actuator
             for actuator in spec.actuators
-            if fnmatch.fnmatchcase(actuator.name, pattern)
+            if _is_muscle_actuator(actuator)
+            and fnmatch.fnmatchcase(actuator.name, pattern)
         ]
         if not matched:
             raise ValueError(f"muscle_strength pattern {pattern!r} matches no muscle")
         for actuator in matched:
             actuator.gainprm[2] = float(actuator.gainprm[2]) * scale
+            if actuator.biastype == mujoco.mjtBias.mjBIAS_MUSCLE:
+                actuator.biasprm[2] = float(actuator.biasprm[2]) * scale
+            _scale_dgf_userdata(actuator, scale)
 
 
 def _body_spec(config: FullBodyDriverConfig) -> mujoco.MjSpec:
-    import myo_sim  # type: ignore[import-untyped]
-
-    spec = myo_sim.load_spec("myofullbody")
-    spec.delete(spec.joint("root"))
+    spec = _load_raw_body_spec()
+    spec.delete(_find_joint(spec, "root"))
     spec.option.gravity[:] = 0
     spec.option.timestep = config.timestep
     spec.visual.global_.offwidth = max(spec.visual.global_.offwidth, 1280)
     spec.visual.global_.offheight = max(spec.visual.global_.offheight, 720)
-    model = spec.compile()
-    posture = _posture(config)
-    unknown = set(posture) - {model.joint(i).name for i in range(model.njnt)}
+    model = _compile(spec)
+    posture = _posture(config, model)
+    valid_joints = {model.joint(i).name for i in range(model.njnt)} | _GH_POSTURE_KEYS
+    unknown = set(posture) - valid_joints
     if unknown:
         raise ValueError(f"posture names unknown joints: {sorted(unknown)}")
+    scalar = {int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE)}
+    nonscalar_posture = [
+        name
+        for name in posture
+        if name not in _GH_POSTURE_KEYS
+        and int(model.jnt_type[model.joint(name).id]) not in scalar
+    ]
+    if nonscalar_posture:
+        names = sorted(nonscalar_posture)
+        raise ValueError(
+            f"posture only supports scalar hinge and slide joints: {names}"
+        )
+    _lock_glenohumeral_posture(spec, posture)
+    scalar_posture = _scalar_posture(posture)
     coupled = {
         int(model.eq_obj1id[i])
         for i in range(model.neq)
@@ -606,18 +777,22 @@ def _body_spec(config: FullBodyDriverConfig) -> mujoco.MjSpec:
         name = model.joint(index).name
         if index in coupled or name.startswith(FREE_JOINT_PREFIXES):
             continue
-        value = posture.get(name, float(model.qpos0[model.jnt_qposadr[index]]))
+        if int(model.jnt_type[index]) not in scalar:
+            spec.delete(_find_joint(spec, name))
+            continue
+        q0 = float(model.qpos0[model.jnt_qposadr[index]])
+        value = scalar_posture.get(name, q0)
         equality = spec.add_equality(
             name=f"seat_{name}", type=mujoco.mjtEq.mjEQ_JOINT, name1=name
         )
-        # The equality data length differs between MuJoCo releases.
+        # Single-joint mjEQ_JOINT enforces q - qpos0 = data[0].
         data = np.zeros(len(equality.data))
-        data[0] = value
+        data[0] = value - q0
         equality.data = data
     if config.strength != 1.0 or config.muscle_strength:
         _scale_strength(spec, config)
     if config.prune_locked_muscles:
-        _prune_locked_muscles(spec, posture)
+        _prune_locked_muscles(spec, scalar_posture)
     return spec
 
 
@@ -629,7 +804,7 @@ def _prune_locked_muscles(spec: mujoco.MjSpec, posture: dict[str, float]) -> Non
     the step cost. Moment arms are checked at the seated pose and at a pose
     with every free joint displaced, so a crossing muscle is never removed.
     """
-    model = spec.compile()
+    model = _compile(spec)
     free_dofs = [
         int(model.jnt_dofadr[index])
         for index in range(model.njnt)
@@ -705,12 +880,19 @@ class _ExcitationPlan:
 
     groups: tuple[tuple[str, np.ndarray, np.ndarray], ...]
     intrinsics: tuple[tuple[str, np.ndarray], ...]
+    foot_release: tuple[tuple[str, np.ndarray], ...] = ()
 
 
 def _excitation_plan(model: mujoco.MjModel) -> _ExcitationPlan:
     def ids(names: tuple[str, ...]) -> np.ndarray:
-        return np.asarray(_actuator_ids(model, names), dtype=int)
+        return np.asarray(_actuator_ids(model, names), dtype=np.intp)
 
+    # Anterior-compartment dorsiflexion strength is partitioned across tibialis
+    # anterior and the long toe extensors in myo_sim >= 0.3.
+    foot_release = (
+        ("right_foot", ids(("edl_r", "ehl_r"))),
+        ("left_foot", ids(("edl_l", "ehl_l"))),
+    )
     return _ExcitationPlan(
         groups=tuple(
             (name, ids(agonists), ids(antagonists))
@@ -719,7 +901,34 @@ def _excitation_plan(model: mujoco.MjModel) -> _ExcitationPlan:
         intrinsics=tuple(
             (field, ids(finger.intrinsics)) for field, finger in _FINGER_FIELDS.items()
         ),
+        foot_release=foot_release,
     )
+
+
+def _excite_ctrl(
+    plan: _ExcitationPlan,
+    ctrl: np.ndarray,
+    config: FullBodyDriverConfig,
+    levels: dict[str, float],
+) -> None:
+    """Write channel excitations and released antagonist tones into ``ctrl``."""
+    for name, agonists, antagonists in plan.groups:
+        level = levels.get(name, 0.0)
+        if level > 0:
+            ctrl[agonists] = level
+        else:
+            ctrl[antagonists] = (
+                config.release_tone
+                if name.endswith("_foot")
+                else config.finger_release_tone
+            )
+    for field, synergists in plan.foot_release:
+        if levels.get(field, 0.0) <= 0:
+            ctrl[synergists] = config.release_tone
+    for field, intrinsics in plan.intrinsics:
+        level = levels.get(field, 0.0)
+        if level > 0:
+            ctrl[intrinsics] = min(1.0, config.finger_intrinsic_ratio * level)
 
 
 def _excite(
@@ -729,20 +938,7 @@ def _excite(
     levels: dict[str, float],
 ) -> None:
     """Excite pressing groups; hold every released group with antagonist tone."""
-    for name, agonists, antagonists in plan.groups:
-        level = levels.get(name, 0.0)
-        if level > 0:
-            data.ctrl[agonists] = level
-        else:
-            data.ctrl[antagonists] = (
-                config.release_tone
-                if name.endswith("_foot")
-                else config.finger_release_tone
-            )
-    for field, intrinsics in plan.intrinsics:
-        level = levels.get(field, 0.0)
-        if level > 0:
-            data.ctrl[intrinsics] = min(1.0, config.finger_intrinsic_ratio * level)
+    _excite_ctrl(plan, data.ctrl, config, levels)
 
 
 def _is_mechanism(name: str) -> bool:
@@ -771,7 +967,7 @@ def _settle(
     model: mujoco.MjModel, config: FullBodyDriverConfig
 ) -> tuple[mujoco.MjData, dict[str, float]]:
     data = mujoco.MjData(model)
-    for name, value in _posture(config).items():
+    for name, value in _scalar_posture(_posture(config, model)).items():
         data.qpos[model.jnt_qposadr[model.joint(name).id]] = value
     for side in "rl":
         data.qpos[model.jnt_qposadr[model.joint(f"elbow_flexion_{side}").id]] = (
@@ -781,11 +977,12 @@ def _settle(
     reflexes = _reflexes(model, config)
     loads = _body_loads(model, config)
     plan = _excitation_plan(model)
+    base_ctrl = np.zeros(model.nu, dtype=float)
+    _excite_ctrl(plan, base_ctrl, config, {})
     for _ in range(round(config.settle_seconds / config.timestep)):
-        data.ctrl[:] = 0
+        np.copyto(data.ctrl, base_ctrl)
         for reflex in reflexes.values():
             reflex.apply(data, REST_ELBOW, config.timestep)
-        _excite(plan, data, config, {})
         if loads is not None:
             loads.apply(data, AT_REST)
         mujoco.mj_step(model, data)
@@ -924,7 +1121,10 @@ def _layout(
 
 
 def _build(
-    config: FullBodyDriverConfig, layout: _Layout, shifts: dict[str, float]
+    config: FullBodyDriverConfig,
+    layout: _Layout,
+    shifts: dict[str, float],
+    body_spec: mujoco.MjSpec | None = None,
 ) -> tuple[mujoco.MjModel, CockpitConfig]:
     from myosuite.core.model_builder import ModelBuilder
 
@@ -1087,7 +1287,8 @@ def _build(
                         )
         return spec
 
-    builder = add_cockpit(ModelBuilder.from_spec(_body_spec(config)), cockpit)
+    seed = body_spec if body_spec is not None else _body_spec(config)
+    builder = add_cockpit(ModelBuilder.from_spec(seed), cockpit)
     builder = builder.apply_transform(mechanisms)
     for interface in config.interfaces:
         builder = builder.apply_transform(interface.transform)
@@ -1095,12 +1296,22 @@ def _build(
     return model, cockpit
 
 
+_JOINT_QPOS_WIDTH = {
+    int(mujoco.mjtJoint.mjJNT_FREE): 7,
+    int(mujoco.mjtJoint.mjJNT_BALL): 4,
+    int(mujoco.mjtJoint.mjJNT_SLIDE): 1,
+    int(mujoco.mjtJoint.mjJNT_HINGE): 1,
+}
+
+
 def _copy_pose(
     source: mujoco.MjModel, qpos: np.ndarray, model: mujoco.MjModel, data: mujoco.MjData
 ) -> None:
     for index in range(source.njnt):
-        target = model.jnt_qposadr[model.joint(source.joint(index).name).id]
-        data.qpos[target] = qpos[source.jnt_qposadr[index]]
+        width = _JOINT_QPOS_WIDTH[int(source.jnt_type[index])]
+        src = int(source.jnt_qposadr[index])
+        dst = int(model.jnt_qposadr[model.joint(source.joint(index).name).id])
+        data.qpos[dst : dst + width] = qpos[src : src + width]
 
 
 def _gap(
@@ -1120,24 +1331,16 @@ def _gap(
 
 
 _CRADLE_CONTACT_BODIES = ("secondmc", "thirdmc", "fourthmc", "fifthmc")
-_LEGACY_CRADLE_FIT_BODIES = _CRADLE_CONTACT_BODIES + tuple(
-    f"{digit}proxph" for digit in range(2, 6)
-)
 
 
 def _clearance_checks(model: mujoco.MjModel) -> dict[str, tuple[str, tuple[str, ...]]]:
+    del model
     checks: dict[str, tuple[str, tuple[str, ...]]] = {
         "throttle": ("cockpit_throttle_surface", ("calcn_r", "toes_r")),
         "brake": ("cockpit_brake_surface", ("calcn_l", "toes_l")),
     }
-    revised_hand = (
-        mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "cmc4_flexion_r") >= 0
-    )
-    # The legacy calibration includes the proximal phalanges. On the revised
-    # hand their collision shapes mask the clearance of the actual contact pair.
-    fit_bodies = _CRADLE_CONTACT_BODIES if revised_hand else _LEGACY_CRADLE_FIT_BODIES
     for side in "rl":
-        hand = tuple(f"{name}_{side}" for name in fit_bodies)
+        hand = tuple(f"{name}_{side}" for name in _CRADLE_CONTACT_BODIES)
         for plate in ("upper", "lower"):
             checks[f"cradle_{side}_{plate}"] = (f"cradle_{side}_{plate}", hand)
     for name, control in FINGER_CONTROLS.items():
@@ -1168,27 +1371,37 @@ class FullBodyDriver:
         self.rest_qpos, self.rest_act = (array.copy() for array in rest)
         self.rest_integrals = dict(integrals)
         self.initial_gaps = dict(gaps)
+
+        def sensor_adr(sensor_name: str) -> int:
+            return int(model.sensor_adr[model.sensor(sensor_name).id])
+
         self.shifter = SequentialShifter(
             "gear_button_position",
             config.button_travel,
             config.max_gear,
             hold_samples=max(1, round(config.paddle_hold / config.control_dt)),
+            sensor_adr=sensor_adr("gear_button_position"),
         )
         names = cockpit.names
         hold = max(1, round(config.switch_hold / config.control_dt))
-        brake_sensor, brake_travel = names.brake_position, cockpit.brake.travel
+        brake_adr = sensor_adr(names.brake_position)
+        brake_threshold = 0.3 * cockpit.brake.travel
 
         def brake_pressed(model: mujoco.MjModel, data: mujoco.MjData) -> bool:
-            return float(data.sensor(brake_sensor).data[0]) > 0.3 * brake_travel
+            return float(data.sensordata[brake_adr]) > brake_threshold
 
         self.parking_brake = LatchingSwitch(
-            "park_button_position", config.button_travel, hold_samples=hold
+            "park_button_position",
+            config.button_travel,
+            hold_samples=hold,
+            sensor_adr=sensor_adr("park_button_position"),
         )
         self.reverse_switch = LatchingSwitch(
             "reverse_button_position",
             config.button_travel,
             hold_samples=hold,
             interlock=brake_pressed if config.reverse_requires_brake else None,
+            sensor_adr=sensor_adr("reverse_button_position"),
         )
         self.mapper = ControlMapper(
             model,
@@ -1232,14 +1445,50 @@ class FullBodyDriver:
         for reflex in self._reflexes.values():
             driving.update(reflex.flexors + reflex.extensors)
         self._driving_muscles = sorted(driving)
+        self._driving_muscle_ids: NDArray[np.intp] = np.asarray(
+            self._driving_muscles, dtype=np.intp
+        )
         self._loads = _body_loads(model, config)
         self._steering_dof = int(
             model.jnt_dofadr[model.joint(cockpit.names.steering_joint).id]
         )
         self.motion = AT_REST
+        self._cached_motion: VehicleMotion | None = None
+        self._lateral_accel = 0.0
+        self._base_ctrl = np.zeros(model.nu, dtype=float)
         self._muscles = np.flatnonzero(
             model.actuator_dyntype == mujoco.mjtDyn.mjDYN_MUSCLE
         )
+        self._fatigue_driving_ids = np.searchsorted(
+            self._muscles, self._driving_muscle_ids
+        )
+        self._measurement_sensors = tuple(
+            (key, sensor_adr(sensor_name))
+            for key, sensor_name in (
+                ("throttle_travel", names.throttle_position),
+                ("brake_travel", names.brake_position),
+                ("steering_travel", names.steering_position),
+                ("throttle_contact_newtons", names.touch_sensor("throttle")),
+                ("brake_contact_newtons", names.touch_sensor("brake")),
+                *(
+                    pair
+                    for button in FINGER_CONTROLS
+                    for pair in (
+                        (f"{button}_button_travel", f"{button}_button_position"),
+                        (f"{button}_button_contact_newtons", f"{button}_button_touch"),
+                    )
+                ),
+            )
+        )
+        self._cradle_geom_slot = {
+            int(model.geom(f"cradle_{side}_{plate}").id): slot
+            for slot, (side, plate) in enumerate(
+                (side, plate) for side in "rl" for plate in ("upper", "lower")
+            )
+        }
+        self._contact_buf: NDArray[np.float64] = np.zeros(6, dtype=np.float64)
+        self._expected_xfrc = np.zeros_like(self.data.xfrc_applied)
+        self._expected_qfrc = np.zeros_like(self.data.qfrc_applied)
         self._noise: Any = None
         if config.motor_noise_signal or config.motor_noise_constant:
             from myosuite.terms.base_action import MotorNoiseCfg
@@ -1287,8 +1536,10 @@ class FullBodyDriver:
             runtime.reset()
         self._interface_reading = None
         self.motion = AT_REST
-        self._expected_xfrc = np.zeros_like(self.data.xfrc_applied)
-        self._expected_qfrc = np.zeros_like(self.data.qfrc_applied)
+        self._cached_motion = AT_REST
+        self._lateral_accel = 0.0
+        self._expected_xfrc.fill(0.0)
+        self._expected_qfrc.fill(0.0)
         return self.data
 
     def set_vehicle_motion(self, motion: VehicleMotion) -> None:
@@ -1311,34 +1562,53 @@ class FullBodyDriver:
             and np.array_equal(self.data.qfrc_applied, self._expected_qfrc)
         ):
             raise RuntimeError("External forces are forbidden for the muscle driver")
-        setpoints = {"r": REST_ELBOW - intent.steer, "l": REST_ELBOW + intent.steer}
-        levels = {name: getattr(intent, name) for name in _muscle_groups()}
+        setpoint_r = REST_ELBOW - intent.steer
+        setpoint_l = REST_ELBOW + intent.steer
+        reflex_r, reflex_l = self._reflexes["r"], self._reflexes["l"]
+        levels = {
+            "right_foot": intent.right_foot,
+            "left_foot": intent.left_foot,
+            "gear_finger": intent.gear_finger,
+            "reverse_finger": intent.reverse_finger,
+            "park_finger": intent.park_finger,
+        }
+        self._base_ctrl.fill(0.0)
+        _excite_ctrl(self._plan, self._base_ctrl, self.config, levels)
         feel = 0.0
         if self.config.vehicle_loads:
-            lateral = float(self.motion.in_cockpit()["lateral_right_acceleration"][0])
-            feel = -self.config.steering_feel * lateral
+            if self.motion is not self._cached_motion:
+                self._cached_motion = self.motion
+                self._lateral_accel = float(
+                    self.motion.in_cockpit()["lateral_right_acceleration"][0]
+                )
+            feel = -self.config.steering_feel * self._lateral_accel
         normals = None
         if self._noise is not None:
             # One draw per muscle and control period, as in MyoSuite.
             normals = self.np_random.standard_normal((2, len(self._muscles)))
+        dt = self.config.timestep
+        has_condition = normals is not None or self.fatigue is not None
+        loads = self._loads
+        interfaces = self.interfaces
+        steering_dof = self._steering_dof
+        model, data = self.model, self.data
         for _ in range(self._substeps):
-            self.data.ctrl[:] = 0
-            for side, reflex in self._reflexes.items():
-                reflex.apply(self.data, setpoints[side], self.config.timestep)
-            _excite(self._plan, self.data, self.config, levels)
-            if normals is not None or self.fatigue is not None:
+            np.copyto(data.ctrl, self._base_ctrl)
+            reflex_r.apply(data, setpoint_r, dt)
+            reflex_l.apply(data, setpoint_l, dt)
+            if has_condition:
                 self._condition(normals)
-            if self._loads is not None:
-                self._loads.apply(self.data, self.motion)
-            self.data.qfrc_applied[:] = 0.0
-            self.data.qfrc_applied[self._steering_dof] = feel
-            for runtime in self.interfaces:
-                runtime.apply(self.data)
-            mujoco.mj_step(self.model, self.data)
+            if loads is not None:
+                loads.apply(data, self.motion)
+            data.qfrc_applied.fill(0.0)
+            data.qfrc_applied[steering_dof] = feel
+            for runtime in interfaces:
+                runtime.apply(data)
+            mujoco.mj_step(model, data)
         # Refresh derived state after the final integration for downstream sensing.
-        mujoco.mj_forward(self.model, self.data)
-        self._expected_xfrc = self.data.xfrc_applied.copy()
-        self._expected_qfrc = self.data.qfrc_applied.copy()
+        mujoco.mj_forward(model, data)
+        np.copyto(self._expected_xfrc, data.xfrc_applied)
+        np.copyto(self._expected_qfrc, data.qfrc_applied)
 
     def interface_reading(self) -> Any:
         """Read the composed embodied-ui interfaces at the current time.
@@ -1382,51 +1652,45 @@ class FullBodyDriver:
 
     def measurement(self) -> dict[str, float]:
         """Return mechanism travel, contact force and largest driving-muscle force."""
-        names = self.cockpit.names
-        values = {
-            f"{control}_travel": float(
-                self.data.sensor(getattr(names, f"{control}_position")).data[0]
+        sensordata = self.data.sensordata
+        values = {key: float(sensordata[adr]) for key, adr in self._measurement_sensors}
+        ncon = self.data.ncon
+        if ncon:
+            totals: NDArray[np.float64] = np.zeros((4, 3), dtype=np.float64)
+            hit = False
+            slot_map = self._cradle_geom_slot
+            force = self._contact_buf
+            for contact_index in range(ncon):
+                contact = self.data.contact[contact_index]
+                s1 = slot_map.get(int(contact.geom1))
+                s2 = slot_map.get(int(contact.geom2))
+                if s1 is not None or s2 is not None:
+                    mujoco.mj_contactForce(self.model, self.data, contact_index, force)
+                    hit = True
+                    if s1 is not None:
+                        totals[s1] += force[:3]
+                    if s2 is not None and s2 != s1:
+                        totals[s2] += force[:3]
+            values["steering_contact_newtons"] = (
+                float(np.sum(np.linalg.norm(totals, axis=1))) if hit else 0.0
             )
-            for control in ("throttle", "brake", "steering")
-        }
-        values.update(
-            {
-                f"{control}_contact_newtons": float(
-                    self.data.sensor(names.touch_sensor(control)).data[0]
-                )
-                for control in ("throttle", "brake")
-            }
-        )
-        values["steering_contact_newtons"] = float(
-            sum(
-                np.linalg.norm(self._contact_force(f"cradle_{side}_{plate}"))
-                for side in "rl"
-                for plate in ("upper", "lower")
-            )
-        )
-        for name in FINGER_CONTROLS:
-            values[f"{name}_button_travel"] = float(
-                self.data.sensor(f"{name}_button_position").data[0]
-            )
-            values[f"{name}_button_contact_newtons"] = float(
-                self.data.sensor(f"{name}_button_touch").data[0]
-            )
+        else:
+            values["steering_contact_newtons"] = 0.0
         # Posture-held trunk muscles carry passive force; report the muscles
         # that operate the controls (feet, elbows and button digits).
         values["largest_muscle_newtons"] = float(
-            np.max(np.abs(self.data.actuator_force[self._driving_muscles]))
+            np.max(np.abs(self.data.actuator_force[self._driving_muscle_ids]))
         )
         if self.fatigue is not None:
-            driving = np.searchsorted(self._muscles, self._driving_muscles)
             values["driving_fatigued_fraction"] = float(
-                np.mean(self.fatigue.MF[driving])
+                np.mean(self.fatigue.MF[self._fatigue_driving_ids])
             )
         return values
 
     def _contact_force(self, geom: str) -> np.ndarray:
         index = self.model.geom(geom).id
         total = np.zeros(3)
-        force = np.zeros(6)
+        force = self._contact_buf
         for contact_index in range(self.data.ncon):
             contact = self.data.contact[contact_index]
             if index in (int(contact.geom1), int(contact.geom2)):
@@ -1454,14 +1718,15 @@ def build_fullbody_driver(
     config = config if config is not None else FullBodyDriverConfig()
     if not isinstance(config, FullBodyDriverConfig):
         raise TypeError("config must be a FullBodyDriverConfig")
-    body = _body_spec(config).compile()
+    body_spec = _body_spec(config)
+    body = _compile(body_spec)
     rest, integrals = _settle(body, config)
     layout = _layout(body, rest, config, integrals)
     checks = _clearance_checks(body)
     shifts = {key: 0.0 for key in checks}
     gaps: dict[str, float] = {}
     for iteration in range(3):
-        model, cockpit = _build(config, layout, shifts)
+        model, cockpit = _build(config, layout, shifts, body_spec)
         data = mujoco.MjData(model)
         _copy_pose(body, rest.qpos, model, data)
         mujoco.mj_forward(model, data)

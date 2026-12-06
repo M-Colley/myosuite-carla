@@ -525,7 +525,8 @@ def test_reusable_physical_protocol_runs_the_actual_body_and_releases_vehicles()
         assert all(np.isfinite(list(baseline[protocol.groups[0]].values())))
         pair = protocol.report_pair({}, {}, groups=protocol.groups, seed=100)
         assert pair["status"] == "completed"
-        assert pair["muscles"] == 114
+        assert pair["muscles"] == protocol._driver.model.nu
+        assert 100 <= pair["muscles"] <= 200
         assert pair["body_builds"] == 1
         assert protocol.diagnostics["episode_runs"] == 1
         assert all(row["surrogate_closed"] for row in pair["episodes"])

@@ -80,3 +80,46 @@ def test_live_lead_resolves_geometry_and_preserves_initial_bumper_gap() -> None:
         0.02,
     )
     assert transforms[-1].location.x == pytest.approx(monitor.lead_pose()[0])
+
+
+def test_lead_vehicle_rejects_mass_proxy_and_sets_scenario_role() -> None:
+    monitor = ScenarioMonitor(Scenario(lead=LeadVehicle(gap=10.0)))
+    monitor.reset(
+        SimpleNamespace(
+            location=(0.0, 0.0, 0.0), rotation=(0.0, 0.0, 0.0), velocity=(0.0, 0.0, 0.0)
+        )
+    )
+    with pytest.raises(ValueError, match="Mass proxy"):
+        CarlaLeadVehicle(monitor, object(), blueprint="vehicle.mass.citysample")
+
+    roles: dict[str, str] = {}
+
+    class Blueprint:
+        def has_attribute(self, name: str) -> bool:
+            return name == "role_name"
+
+        def set_attribute(self, name: str, value: str) -> None:
+            roles[name] = value
+
+    actor = SimpleNamespace(
+        bounding_box=SimpleNamespace(
+            extent=SimpleNamespace(x=2.4, y=0.9),
+            location=SimpleNamespace(x=0.0, y=0.0),
+            rotation=SimpleNamespace(yaw=0.0),
+        ),
+        set_simulate_physics=lambda value: None,
+        set_transform=lambda tf: None,
+    )
+    world = SimpleNamespace(
+        get_blueprint_library=lambda: SimpleNamespace(find=lambda name: Blueprint()),
+        spawn_actor=lambda *args: actor,
+    )
+    api = SimpleNamespace(
+        Location=lambda **kwargs: SimpleNamespace(**kwargs),
+        Rotation=lambda **kwargs: SimpleNamespace(**kwargs),
+        Transform=lambda location, rotation: SimpleNamespace(
+            location=location, rotation=rotation
+        ),
+    )
+    CarlaLeadVehicle(monitor, world, api=api).spawn(0.0)
+    assert roles == {"role_name": "scenario"}

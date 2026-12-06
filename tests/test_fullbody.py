@@ -22,11 +22,7 @@ from myosuite_carla import (
 @pytest.fixture(scope="module")
 def driver() -> Any:
     pytest.importorskip("myosuite.core.model_builder")
-    myo_sim = pytest.importorskip("myo_sim")
-    try:
-        myo_sim.load_spec("myofullbody")
-    except Exception as error:  # pragma: no cover - depends on myo-sim release
-        pytest.skip(f"myo_sim has no myofullbody: {error}")
+    pytest.importorskip("myo_sim")
     from myosuite_carla import build_fullbody_driver
 
     return build_fullbody_driver()
@@ -55,11 +51,19 @@ def test_importing_the_package_loads_neither_carla_nor_myosuite() -> None:
 
 
 def test_one_full_body_model_contains_every_mechanism(driver: Any) -> None:
+    import warnings
+
     import mujoco
     import myo_sim
 
     model = driver.model
-    source = myo_sim.load_spec("myofullbody").compile()
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="Attaching a spec with an empty prefix.*",
+            category=UserWarning,
+        )
+        source = myo_sim.load_spec("myofullbody").compile()
     muscles = np.count_nonzero(model.actuator_dyntype == mujoco.mjtDyn.mjDYN_MUSCLE)
     assert muscles == model.nu == source.nu
     assert {model.actuator(i).name for i in range(model.nu)} == {

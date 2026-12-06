@@ -6,7 +6,7 @@ import argparse
 import hashlib
 import json
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from itertools import product
 from pathlib import Path
 from typing import Any
@@ -405,7 +405,7 @@ def main() -> int:
         )
     }
     report = {
-        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "started_utc": datetime.now(UTC).isoformat(),
         "design_sha256": digest(args.design),
         "source_sha256": sources,
         "source_hash_normalization": "LF line endings",
@@ -492,7 +492,7 @@ def main() -> int:
         new = report["candidate"] = evaluate(params, segments, metadata, targets)
         report.update(compare_test(old, new, design))
         report["parameters"] = params.as_dict()
-    report["finished_utc"] = datetime.now(timezone.utc).isoformat()
+    report["finished_utc"] = datetime.now(UTC).isoformat()
     save(destination, report)
     if args.stage == "fit":
         save(

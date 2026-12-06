@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      myo_sim_spec:
+        description: Optional myo-sim >= 0.3.0 requirement or Git URL for full-body integration jobs
+        type: string
+        default: ""
       live_carla:
         description: Run live tests on the configured self-hosted CARLA 1.0 runner
         type: boolean
@@ -20,44 +24,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-latest, python: "3.10", mujoco: "mujoco==3.6.0", myosuite: "3.1.0"}
-          - {os: ubuntu-latest, python: "3.10", mujoco: "mujoco==3.6.0", myosuite: dev}
-          - {os: ubuntu-latest, python: "3.14", mujoco: "mujoco>=3.6,<4", myosuite: "3.1.0"}
-          - {os: ubuntu-latest, python: "3.14", mujoco: "mujoco>=3.6,<4", myosuite: dev}
-          - {os: windows-latest, python: "3.13", mujoco: "mujoco>=3.6,<4", myosuite: "3.1.0"}
-          - {os: windows-latest, python: "3.13", mujoco: "mujoco>=3.6,<4", myosuite: dev}
+          - {os: ubuntu-latest, python: "3.11", mujoco: "mujoco==3.16.0"}
+          - {os: ubuntu-latest, python: "3.14", mujoco: "mujoco>=3.16,<4"}
+          - {os: windows-latest, python: "3.13", mujoco: "mujoco>=3.16,<4"}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: bridge
-      - uses: actions/checkout@v4
-        if: matrix.myosuite == 'dev'
-        with:
-          repository: MyoHub/myosuite
-          ref: dev
-          path: myosuite
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - name: Install MyoSuite 3.1 release and standalone bridge
-        if: matrix.myosuite == '3.1.0'
-        run: python -m pip install -c bridge/constraints/myosuite-3.1.txt "myosuite==3.1.0" -e "./bridge[myosuite,test,lint]" "${{ matrix.mujoco }}"
-      - name: Install MyoSuite dev and standalone bridge
-        if: matrix.myosuite == 'dev'
-        run: python -m pip install -c bridge/constraints/myosuite-3.1.txt -e ./myosuite -e "./bridge[myosuite,test,lint]" "${{ matrix.mujoco }}"
-      - name: Check imported physics runtime and model builder
+      - name: Install standalone bridge on MuJoCo 3
+        run: python -m pip install -c bridge/constraints/myosuite-3.1.txt "${{ matrix.mujoco }}" -e "./bridge[test,lint,data,analysis,rl,video]"
+      - name: Check imported physics runtime
         run: >-
           python -c "import importlib.metadata as m, mujoco;
-          from myosuite.core.model_builder import ModelBuilder;
-          print('myosuite', m.version('myosuite'), 'myo-sim', m.version('myo-sim'), 'mujoco', m.version('mujoco'), 'runtime', mujoco.__version__);
+          print('mujoco', m.version('mujoco'), 'runtime', mujoco.__version__);
           assert m.version('mujoco') == mujoco.__version__;
           assert not any(d.metadata['Name'].lower().replace('_', '-') == 'mujoco-core' for d in m.distributions())"
       - name: Check installed dependencies
         run: python -m pip check
-      - name: Record MyoSuite dev revision
-        if: matrix.myosuite == 'dev'
-        run: git -C myosuite rev-parse HEAD
       - name: Record dependency versions
         working-directory: bridge
         run: python -m pip freeze
@@ -76,103 +63,84 @@ jobs:
       - name: Build distributions
         working-directory: bridge
         run: python -m build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: package-${{ matrix.os }}-${{ matrix.python }}-myosuite-${{ matrix.myosuite }}
+          name: package-${{ matrix.os }}-${{ matrix.python }}
           path: |
             bridge/dist/*
             bridge/coverage.xml
 
-  revised-model:
+  mujoco4:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      HF_HUB_OFFLINE: "1"
-      OMP_NUM_THREADS: "1"
-      OPENBLAS_NUM_THREADS: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install pinned development models
-        run: >-
-          python -m pip install -c constraints/myosuite-3.1.txt
-          "mujoco==3.17.0"
-          "myosuite @ git+https://github.com/MyoHub/myosuite.git@fc0892c9c3a82163c4219dc9c5b6ba76ffd0fd04"
-          "myo-sim @ git+https://github.com/fl0fischer/myo_sim.git@dd8663bbd5af22dc49c6c38b958e0288eaeafde5"
-          -e ".[myosuite,test]"
-      - name: Verify native physics dependencies
+          python-version: "3.14"
+      - name: Install standalone bridge on MuJoCo 4 and Gymnasium 1.4
+        run: python -m pip install "mujoco>=4,<5" "gymnasium>=1.4,<2" -e ".[test,lint,data,analysis,rl,video]"
+      - name: Verify MuJoCo 4 runtime and dependencies
         run: |
           python -m pip check
-          python - <<'PY'
-          from importlib.metadata import version
-          import mujoco
-          import myo_sim
-          from myosuite.core.model_builder import ModelBuilder
-
-          assert mujoco.mj_versionString() == version("mujoco") == "3.17.0"
-          model = myo_sim.load_spec("myofullbody").compile()
-          assert model.joint("node_LUM1_r").id >= 0
-          assert model.actuator("BIClong_r").id >= 0
-          PY
-      - name: Record dependency versions and test native driving
-        run: |
-          python -m pip freeze
-          python -m pytest tests/test_model_compatibility.py tests/test_fullbody.py tests/test_conditions.py tests/test_driving_env.py -q --junitxml=test-results/revised-model.xml
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: revised-model-tests
-          path: test-results/revised-model.xml
+          python -c "import importlib.metadata as m, mujoco, gymnasium; print('mujoco', mujoco.__version__, 'gymnasium', gymnasium.__version__); assert m.version('mujoco') == mujoco.__version__ and int(mujoco.__version__.split('.')[0]) == 4"
+      - name: Test standalone bridge on MuJoCo 4
+        run: python -m pytest tests -q
 
   embodied-human:
+    if: github.event_name == 'workflow_dispatch' && inputs.myo_sim_spec != ''
     strategy:
       fail-fast: false
       matrix:
         myosuite: ["3.1.0", dev]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      HF_HUB_OFFLINE: "1"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: bridge
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: matrix.myosuite == 'dev'
         with:
           repository: MyoHub/myosuite
           ref: dev
           path: myosuite
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: M-Colley/embodied-ui
           ref: 605862bd551401bfce91afb4afcf280b2bef98fd
           path: embodied-ui
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: M-Colley/embodied-human
-          ref: e938e90b7d38638fe2c588e5e7f7a6621e41eec2
+          ref: 8588f76683c9b33e516429f951a4bec7dd78a4ea
           path: embodied-human
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install integrated CPU dependencies with MyoSuite 3.1
         if: matrix.myosuite == '3.1.0'
-        run: python -m pip install -c bridge/constraints/myosuite-3.1.txt "myosuite==3.1.0" -e ./embodied-ui -e "./embodied-human[empirical]" -e "./bridge[myosuite,test,analysis,rl]"
+        run: |
+          python -m pip install -c bridge/constraints/myosuite-3.1.txt "myosuite==3.1.0" -e ./embodied-ui -e "./embodied-human[empirical]" -e "./bridge[myosuite,test,analysis,rl]"
+          python -m pip install --no-deps "${{ inputs.myo_sim_spec }}"
       - name: Install integrated CPU dependencies with MyoSuite dev
         if: matrix.myosuite == 'dev'
-        run: python -m pip install -c bridge/constraints/myosuite-3.1.txt -e ./myosuite -e ./embodied-ui -e "./embodied-human[empirical]" -e "./bridge[myosuite,test,analysis,rl]"
+        run: |
+          python -m pip install -c bridge/constraints/myosuite-3.1.txt -e ./myosuite -e ./embodied-ui -e "./embodied-human[empirical]" -e "./bridge[myosuite,test,analysis,rl]"
+          python -m pip install --no-deps "${{ inputs.myo_sim_spec }}"
       - name: Check imported physics runtime and model builder
         run: >-
-          python -c "import importlib.metadata as m, mujoco;
+          python -c "import importlib.metadata as m, mujoco, myo_sim;
           from myosuite.core.model_builder import ModelBuilder;
-          print('myosuite', m.version('myosuite'), 'myo-sim', m.version('myo-sim'), 'mujoco', m.version('mujoco'), 'runtime', mujoco.__version__);
+          from myosuite_carla._myo_sim import require_myo_sim;
+          require_myo_sim();
+          print('myosuite', m.version('myosuite'), 'myo-sim', myo_sim.__version__, 'mujoco', m.version('mujoco'), 'runtime', mujoco.__version__);
           assert m.version('mujoco') == mujoco.__version__;
           assert not any(d.metadata['Name'].lower().replace('_', '-') == 'mujoco-core' for d in m.distributions())"
-      - name: Check installed dependencies
-        run: python -m pip check
       - name: Record MyoSuite dev revision
         if: matrix.myosuite == 'dev'
         run: git -C myosuite rev-parse HEAD
@@ -200,7 +168,7 @@ jobs:
           ../embodied-human/tests/test_fixation_protocol.py
           ../embodied-human/tests/test_fixation_task.py
           -q --junitxml=test-results/integration-human.xml
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: embodied-human-integration-myosuite-${{ matrix.myosuite }}
@@ -211,14 +179,20 @@ jobs:
     runs-on: [self-hosted, carla-1.0]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install standalone bridge
-        run: python -m pip install -c constraints/myosuite-3.1.txt "myosuite==3.1.0" -e ".[myosuite,test]"
+        run: |
+          python -m pip install -c constraints/myosuite-3.1.txt "myosuite==3.1.0" -e ".[myosuite,test]"
+          if [ -n "${{ inputs.myo_sim_spec }}" ]; then
+            python -m pip install --no-deps "${{ inputs.myo_sim_spec }}"
+          fi
       - name: Check imported physics runtime and model builder
         run: >-
-          python -c "import importlib.metadata as m, mujoco;
+          python -c "import importlib.metadata as m, mujoco, myo_sim;
           from myosuite.core.model_builder import ModelBuilder;
-          print('myosuite', m.version('myosuite'), 'myo-sim', m.version('myo-sim'), 'mujoco', m.version('mujoco'), 'runtime', mujoco.__version__);
+          from myosuite_carla._myo_sim import require_myo_sim;
+          require_myo_sim();
+          print('myosuite', m.version('myosuite'), 'myo-sim', myo_sim.__version__, 'mujoco', m.version('mujoco'), 'runtime', mujoco.__version__);
           assert m.version('mujoco') == mujoco.__version__;
           assert not any(d.metadata['Name'].lower().replace('_', '-') == 'mujoco-core' for d in m.distributions())"
       - name: Test real server
@@ -229,7 +203,7 @@ jobs:
           CARLA_SESSION_OUTPUT: artifacts/carla-session.json
           CARLA_FULLBODY_OUTPUT: artifacts/carla-fullbody.json
         run: python -m pytest tests/test_live_server.py tests/test_live_session.py tests/test_live_fullbody.py -v --junitxml=live-results.xml
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: live-carla-results

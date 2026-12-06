@@ -403,23 +403,18 @@ class SurrogateVehicle:
         return self._telemetry
 
     def _read(self) -> VehicleTelemetry:
-        forward = np.array([math.cos(self._yaw), math.sin(self._yaw), 0.0])
-        right = np.array([-math.sin(self._yaw), math.cos(self._yaw), 0.0])
-        acceleration = self._accel * forward + self._lateral * right
+        c = math.cos(self._yaw)
+        s = math.sin(self._yaw)
         return VehicleTelemetry(
             frame=self._frame,
             elapsed_seconds=self._elapsed,
             location=(self._position[0], self._position[1], self._position[2]),
             rotation=(0.0, math.degrees(self._yaw), 0.0),
-            velocity=(
-                float(self._speed * forward[0]),
-                float(self._speed * forward[1]),
-                0.0,
-            ),
+            velocity=(self._speed * c, self._speed * s, 0.0),
             acceleration=(
-                float(acceleration[0]),
-                float(acceleration[1]),
-                float(acceleration[2]),
+                self._accel * c - self._lateral * s,
+                self._accel * s + self._lateral * c,
+                0.0,
             ),
             angular_velocity=(0.0, 0.0, math.degrees(self._rate)),
         )
@@ -614,8 +609,21 @@ def simulate(
 
 def _hats(values: NDArray[np.float64], knots: Sequence[float]) -> NDArray[np.float64]:
     """Linear-interpolation weights of each knot, held beyond the last knot."""
-    eye = np.eye(len(knots))
-    return np.column_stack([np.interp(values, knots, row) for row in eye])
+    grid: NDArray[np.float64] = np.asarray(knots, dtype=np.float64)
+    x: NDArray[np.float64] = np.asarray(values, dtype=np.float64)
+    count = len(grid)
+    out: NDArray[np.float64] = np.zeros((len(x), count), dtype=np.float64)
+    if count == 1:
+        out[:, 0] = 1.0
+        return out
+    clipped = np.clip(x, grid[0], grid[-1])
+    right = np.clip(np.searchsorted(grid, clipped, side="right"), 1, count - 1)
+    left = right - 1
+    alpha = (clipped - grid[left]) / (grid[right] - grid[left])
+    rows = np.arange(len(x))
+    out[rows, left] = 1.0 - alpha
+    out[rows, right] = alpha
+    return out
 
 
 def _second_differences(count: int) -> NDArray[np.float64]:

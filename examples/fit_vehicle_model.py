@@ -12,7 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from myosuite_carla import Recording
@@ -96,7 +96,7 @@ def main() -> int:
         monotonic_drive=args.monotonic_drive,
     )
     report = {
-        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "created_utc": datetime.now(UTC).isoformat(),
         "command": "examples/fit_vehicle_model.py " + " ".join(sys.argv[1:]),
         "train_data": [str(path) for path in args.train],
         "test_data": [str(path) for path in args.test],

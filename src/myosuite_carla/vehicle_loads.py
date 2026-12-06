@@ -35,6 +35,8 @@ Vector = tuple[float, float, float]
 def _vector(value: Sequence[float], name: str) -> Vector:
     if len(value) != 3:
         raise ValueError(f"{name} must have three components")
+    if any(isinstance(component, bool) for component in value):
+        raise ValueError(f"{name} components must be real numbers")
     result = tuple(float(component) for component in value)
     if not all(math.isfinite(component) for component in result):
         raise ValueError(f"{name} must be finite")
@@ -135,21 +137,20 @@ class VehicleMotion:
     def in_cockpit(self) -> dict[str, NDArray[np.float64]]:
         """Return gravity, acceleration, rate (rad/s) and rate change in the cockpit."""
         axes = carla_axes(self.rotation)
-
-        def project(vector: Sequence[float]) -> NDArray[np.float64]:
-            return np.asarray(axes @ np.asarray(vector, dtype=float))
-
-        gravity = project((0.0, 0.0, -GRAVITY))
+        grav = axes[:, 2] * (-GRAVITY)
+        acc = axes @ np.asarray(self.acceleration, dtype=float)
+        omega = axes @ np.asarray(self.angular_velocity, dtype=float)
+        alpha = axes @ np.asarray(self.angular_acceleration, dtype=float)
         return {
-            "gravity": carla_vector_to_cockpit(tuple(gravity)),
-            "acceleration": carla_vector_to_cockpit(tuple(project(self.acceleration))),
+            "gravity": np.array([-grav[1], -grav[0], grav[2]], dtype=float),
+            "acceleration": np.array([-acc[1], -acc[0], acc[2]], dtype=float),
             "angular_velocity": np.radians(
-                carla_rate_to_cockpit(tuple(project(self.angular_velocity)))
+                np.array([omega[1], omega[0], -omega[2]], dtype=float)
             ),
             "angular_acceleration": np.radians(
-                carla_rate_to_cockpit(tuple(project(self.angular_acceleration)))
+                np.array([alpha[1], alpha[0], -alpha[2]], dtype=float)
             ),
-            "lateral_right_acceleration": np.array([project(self.acceleration)[1]]),
+            "lateral_right_acceleration": np.array([acc[1]], dtype=float),
         }
 
     def acceleration_at(
@@ -281,22 +282,36 @@ class InertialLoads:
         )
         self._motion: VehicleMotion | None = None
         self._frame: dict[str, NDArray[np.float64]] = {}
+        self._static_forces: NDArray[np.float64] | None = None
 
-    def forces(self, data: mujoco.MjData, motion: VehicleMotion) -> NDArray[np.float64]:
-        """Return the (len(bodies), 3) world-frame forces at each centre of mass."""
+    def _forces_view(
+        self, data: mujoco.MjData, motion: VehicleMotion
+    ) -> NDArray[np.float64]:
         # Motion is constant over a control period; convert it once per motion.
         if motion is not self._motion:
-            self._motion, self._frame = motion, motion.in_cockpit()
+            frame = motion.in_cockpit()
+            self._motion, self._frame = motion, frame
+            omega, alpha = frame["angular_velocity"], frame["angular_acceleration"]
+            specific = frame["gravity"] - frame["acceleration"]
+            if np.any(omega) or np.any(alpha):
+                self._static_forces = None
+            else:
+                self._static_forces = np.asarray(self.mass[:, None] * specific)
+        if self._static_forces is not None:
+            return self._static_forces
         frame = self._frame
         omega, alpha = frame["angular_velocity"], frame["angular_acceleration"]
         specific = frame["gravity"] - frame["acceleration"]
-        if np.any(omega) or np.any(alpha):
-            r = np.asarray(data.xipos[self.bodies]) - self.origin
-            rotational = np.cross(alpha, r) + np.cross(omega, np.cross(omega, r))
-            return np.asarray(self.mass[:, None] * (specific - rotational))
-        return np.asarray(self.mass[:, None] * specific)
+        r = np.asarray(data.xipos[self.bodies]) - self.origin
+        rotational = np.cross(alpha, r) + np.cross(omega, np.cross(omega, r))
+        return np.asarray(self.mass[:, None] * (specific - rotational))
+
+    def forces(self, data: mujoco.MjData, motion: VehicleMotion) -> NDArray[np.float64]:
+        """Return the (len(bodies), 3) world-frame forces at each centre of mass."""
+        forces = self._forces_view(data, motion)
+        return forces.copy() if self._static_forces is not None else forces
 
     def apply(self, data: mujoco.MjData, motion: VehicleMotion) -> None:
         """Write the forces into ``data.xfrc_applied``; other bodies are zeroed."""
         data.xfrc_applied[:] = 0.0
-        data.xfrc_applied[self.bodies, :3] = self.forces(data, motion)
+        data.xfrc_applied[self.bodies, :3] = self._forces_view(data, motion)

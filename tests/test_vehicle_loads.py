@@ -87,6 +87,12 @@ def test_inertial_loads_follow_dalembert() -> None:
     loads.apply(data, braking)
     assert not np.any(data.xfrc_applied[0])
     np.testing.assert_allclose(data.xfrc_applied[1:, :3], forces)
+    # Mutating forces() output must not corrupt cached translational loads.
+    mutated = loads.forces(data, braking)
+    mutated[:] = 0.0
+    np.testing.assert_allclose(loads.forces(data, braking), forces)
+    loads.apply(data, braking)
+    np.testing.assert_allclose(data.xfrc_applied[1:, :3], forces)
 
 
 def test_motion_from_telemetry_differentiates_rate() -> None:

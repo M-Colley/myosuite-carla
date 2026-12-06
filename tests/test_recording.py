@@ -283,3 +283,34 @@ def test_live_start_adds_geolocation() -> None:
     np.testing.assert_allclose(recording.columns["lat_deg"], [49, 48.99998, 48.99996])
     assert recording.metadata["vehicle"] == "vehicle.dodge.charger"
     assert recording.metadata["server_version"] == "1.0"
+
+
+def test_muscle_free_body_recording_round_trips(tmp_path: Path) -> None:
+    model = mujoco.MjModel.from_xml_string(
+        "<mujoco><worldbody>"
+        '<body name="arm"><joint name="elbow" type="hinge" axis="0 1 0"/>'
+        '<geom size=".02" mass="1"/></body>'
+        "</worldbody>"
+        '<actuator><motor name="elbow_motor" joint="elbow"/></actuator>'
+        "</mujoco>"
+    )
+    data = mujoco.MjData(model)
+    recorder = DriveRecorder()
+    for index in range(3):
+        data.ctrl[0] = 0.2
+        mujoco.mj_step(model, data)
+        recorder.add(
+            data.time, _telemetry(index, 0.0, 0.0), command={}, model=model, data=data
+        )
+    recording = recorder.recording()
+    assert recording.joints == ("elbow",)
+    assert recording.muscles == ()
+    assert recording.activation.shape == (3, 0)
+    assert recording.force.shape == (3, 0)
+    recording.save(tmp_path)
+    loaded = Recording.load(tmp_path)
+    assert loaded.joints == ("elbow",)
+    assert loaded.muscles == ()
+    assert loaded.activation.shape == (3, 0)
+    assert loaded.force.shape == (3, 0)
+    np.testing.assert_allclose(loaded.coordinates, recording.coordinates)

@@ -140,7 +140,7 @@ class TaskConfig:
     def __post_init__(self) -> None:
         for item in fields(self):
             value = getattr(self, item.name)
-            if not math.isfinite(value) or value < 0:
+            if isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 raise ValueError(f"{item.name} must be finite and non-negative")
         for name in ("safe_headway", "near_distance"):
             if getattr(self, name) == 0:
@@ -221,8 +221,15 @@ class FullBodyDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
             )
             for name in DRIVING_JOINTS
         ]
+        self._qpos_adr: NDArray[np.intp] = np.asarray(
+            [qpos for qpos, _ in self._joints], dtype=np.intp
+        )
+        self._dof_adr: NDArray[np.intp] = np.asarray(
+            [dof for _, dof in self._joints], dtype=np.intp
+        )
         self._muscles = list(self.driver._driving_muscles)
         self._actadr = [int(model.actuator_actadr[index]) for index in self._muscles]
+        self._act_adr: NDArray[np.intp] = np.asarray(self._actadr, dtype=np.intp)
         self.observation_names = (
             *_SCENARIO_FEATURES,
             *_VEHICLE_FEATURES,
@@ -230,6 +237,9 @@ class FullBodyDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
             *(f"{name}_angle" for name in DRIVING_JOINTS),
             *(f"{name}_velocity" for name in DRIVING_JOINTS),
             *(f"{model.actuator(index).name}_activation" for index in self._muscles),
+        )
+        self._obs_buf: NDArray[np.float32] = np.empty(
+            len(self.observation_names), dtype=np.float32
         )
         self.observation_space = gym.spaces.Box(
             -np.inf, np.inf, (len(self.observation_names),), np.float32
@@ -249,9 +259,10 @@ class FullBodyDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
     def _observe(self) -> NDArray[np.float32]:
         state, telemetry, task = self.monitor.state, self._telemetry, self.task
         yaw = math.radians(telemetry.rotation[1])
-        acceleration = np.asarray(telemetry.acceleration, dtype=float)
-        forward = acceleration[0] * math.cos(yaw) + acceleration[1] * math.sin(yaw)
-        right = -acceleration[0] * math.sin(yaw) + acceleration[1] * math.cos(yaw)
+        ax, ay = float(telemetry.acceleration[0]), float(telemetry.acceleration[1])
+        cy, sy = math.cos(yaw), math.sin(yaw)
+        forward = ax * cy + ay * sy
+        right = -ax * sy + ay * cy
         speed = state["speed_mps"]
         ttc = state["time_to_collision_s"]
         request = self.scenario.takeover
@@ -282,18 +293,24 @@ class FullBodyDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
             "a_right_mps2": right,
             "yaw_rate_rad_s": math.radians(telemetry.angular_velocity[2]),
         }
-        self.state = {**named, **{f"input_{k}": v for k, v in self._inputs.items()}}
+        inputs = self._inputs
+        self.state = {**named, **{f"input_{k}": v for k, v in inputs.items()}}
         data = self.driver.data
-        vector = np.concatenate(
-            [
-                [named[name] for name in (*_SCENARIO_FEATURES, *_VEHICLE_FEATURES)],
-                [float(self._inputs.get(name, 0.0)) for name in _INPUT_FEATURES],
-                [data.qpos[qpos] for qpos, _ in self._joints],
-                [data.qvel[dof] for _, dof in self._joints],
-                data.act[self._actadr],
-            ]
-        )
-        return vector.astype(np.float32)
+        buf = self._obs_buf
+        idx = 0
+        for name in (*_SCENARIO_FEATURES, *_VEHICLE_FEATURES):
+            buf[idx] = named[name]
+            idx += 1
+        for name in _INPUT_FEATURES:
+            buf[idx] = float(inputs.get(name, 0.0))
+            idx += 1
+        n_jnt = len(self._qpos_adr)
+        buf[idx : idx + n_jnt] = data.qpos[self._qpos_adr]
+        idx += n_jnt
+        buf[idx : idx + n_jnt] = data.qvel[self._dof_adr]
+        idx += n_jnt
+        buf[idx:] = data.act[self._act_adr]
+        return buf.copy()
 
     def reset(
         self, *, seed: int | None = None, options: dict[str, Any] | None = None

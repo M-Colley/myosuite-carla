@@ -102,6 +102,74 @@ def test_catalogue_without_four_wheels_reports_failure() -> None:
         validation._select_blueprint(world, None)
 
 
+def test_mass_proxy_blueprints_are_excluded_from_discovery_and_rejected() -> None:
+    world = world_with(
+        [
+            Blueprint("vehicle.mass.citysample", 4),
+            Blueprint("vehicle.mass.bus", 4),
+            Blueprint("vehicle.lincoln.mkz", 4),
+        ]
+    )
+    assert validation._select_blueprint(world, None) == "vehicle.lincoln.mkz"
+    with pytest.raises(RuntimeError, match="controllable four-wheeled"):
+        validation._select_blueprint(world, "vehicle.mass.citysample")
+
+
+def test_spawn_assigns_hero_role_and_prefers_spectator_vicinity() -> None:
+    from myosuite_carla.fullbody_validation import _client_actor_ids
+
+    roles: dict[str, str] = {}
+
+    class RoleBlueprint:
+        id = "vehicle.nissan.patrol"
+
+        def has_attribute(self, name: str) -> bool:
+            return name == "role_name"
+
+        def set_attribute(self, name: str, value: str) -> None:
+            roles[name] = value
+
+    def pose(x: float, y: float) -> Any:
+        return SimpleNamespace(
+            location=SimpleNamespace(x=x, y=y, z=0.0),
+            rotation=SimpleNamespace(pitch=0.0, yaw=0.0, roll=0.0),
+        )
+
+    def waypoint_for(loc: Any) -> Any:
+        ahead = [
+            SimpleNamespace(
+                transform=SimpleNamespace(
+                    location=SimpleNamespace(x=loc.x + 35.0, y=loc.y, z=0.0),
+                    rotation=SimpleNamespace(yaw=0.0),
+                )
+            )
+        ]
+        return SimpleNamespace(is_junction=False, next=lambda dist: ahead)
+
+    spawned: list[Any] = []
+    world = SimpleNamespace(
+        get_blueprint_library=lambda: SimpleNamespace(find=lambda _: RoleBlueprint()),
+        get_spectator=lambda: SimpleNamespace(
+            get_location=lambda: SimpleNamespace(x=500.0, y=500.0, z=10.0)
+        ),
+        get_map=lambda: SimpleNamespace(
+            get_spawn_points=lambda: [pose(-1800.0, -1800.0), pose(510.0, 495.0)],
+            get_waypoint=waypoint_for,
+        ),
+        try_spawn_actor=lambda bp, sp: spawned.append(sp) or SimpleNamespace(id=7),
+        get_actors=lambda: [
+            SimpleNamespace(id=7, type_id="vehicle.nissan.patrol"),
+            SimpleNamespace(id=0x80000001, type_id="vehicle.mass.citysample"),
+            SimpleNamespace(id=0x80000002, type_id="walker.mass.citysample"),
+        ],
+    )
+    actor = validation._spawn(world, "vehicle.nissan.patrol")
+    assert actor.id == 7
+    assert roles == {"role_name": "hero"}
+    assert (spawned[0].location.x, spawned[0].location.y) == (510.0, 495.0)
+    assert _client_actor_ids(world) == {7}
+
+
 def test_release_report_records_actual_target_and_reuses_selected_vehicle(
     monkeypatch: pytest.MonkeyPatch, simulation: Any
 ) -> None:
@@ -256,6 +324,7 @@ def test_successful_measurements_do_not_pass_when_vehicle_cleanup_fails(
     monkeypatch: pytest.MonkeyPatch, simulation: Any
 ) -> None:
     """A CARLA double supplies movement; real MuJoCo supplies muscle/contact data."""
+    pytest.importorskip("myosuite.core.model_builder")
     world, vehicle = simulation.world, simulation.vehicle
     original_snapshot = world.get_snapshot
 

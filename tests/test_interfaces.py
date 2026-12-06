@@ -221,11 +221,7 @@ def test_interface_hook_switches_carla_lights() -> None:
 @pytest.fixture(scope="module")
 def driver_with_interface() -> Any:
     pytest.importorskip("myosuite.core.model_builder")
-    myo_sim = pytest.importorskip("myo_sim")
-    try:
-        myo_sim.load_spec("myofullbody")
-    except Exception as error:  # pragma: no cover - depends on myo-sim release
-        pytest.skip(f"myo_sim has no myofullbody: {error}")
+    pytest.importorskip("myo_sim")
     from myosuite_carla import build_fullbody_driver
 
     # A hazard switch on the wheel hub facing the driver (+y is backward in

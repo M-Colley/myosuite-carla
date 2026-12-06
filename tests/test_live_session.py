@@ -9,7 +9,7 @@ import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +61,7 @@ def _poll(predicate: Any, timeout: float | None = None) -> Any:
 def live_runtime() -> Iterator[tuple[Any, Any, dict[str, Any]]]:
     report: dict[str, Any] = {
         "status": "failed",
-        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "started_utc": datetime.now(UTC).isoformat(),
         "target_ref": os.environ.get("CARLA_TARGET_REF", "1.0"),
         "asserted_build_ref": os.environ.get("CARLA_BUILD_REF"),
         "source_verified": False,
@@ -91,7 +91,7 @@ def live_runtime() -> Iterator[tuple[Any, Any, dict[str, Any]]]:
         report["error"] = {"type": type(error).__name__, "message": str(error)}
         raise
     finally:
-        report["finished_utc"] = datetime.now(timezone.utc).isoformat()
+        report["finished_utc"] = datetime.now(UTC).isoformat()
         output = Path(
             os.environ.get("CARLA_SESSION_OUTPUT", "artifacts/deep-live-session.json")
         )

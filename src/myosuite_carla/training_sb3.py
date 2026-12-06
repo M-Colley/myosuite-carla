@@ -323,6 +323,6 @@ def behaviour_clone(
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
-            total += float(loss) * len(batch)
+            total += float(loss.detach()) * len(batch)
         losses.append(total / len(inputs))
     return losses

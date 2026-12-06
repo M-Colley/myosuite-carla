@@ -67,16 +67,27 @@ def main() -> None:
         if world.get_settings().synchronous_mode:
             raise RuntimeError("Stop the existing synchronous world owner first")
         blueprints = sorted(
-            world.get_blueprint_library().filter(arguments.vehicle),
+            (
+                item
+                for item in world.get_blueprint_library().filter(arguments.vehicle)
+                if not str(item.id).startswith("vehicle.mass.")
+            ),
             key=lambda item: item.id,
         )
         if not blueprints:
-            raise ValueError("No vehicle blueprint matches --vehicle")
+            raise ValueError("No controllable vehicle blueprint matches --vehicle")
         spawn_points = world.get_map().get_spawn_points()
         if not 0 <= arguments.spawn_index < len(spawn_points):
             raise ValueError("--spawn-index is out of range for this map")
+        ego_blueprint = blueprints[0]
+        if (
+            hasattr(ego_blueprint, "has_attribute")
+            and ego_blueprint.has_attribute("role_name")
+            and hasattr(ego_blueprint, "set_attribute")
+        ):
+            ego_blueprint.set_attribute("role_name", "hero")
         vehicle = world.try_spawn_actor(
-            blueprints[0], spawn_points[arguments.spawn_index]
+            ego_blueprint, spawn_points[arguments.spawn_index]
         )
         if vehicle is None:
             raise RuntimeError("Spawn point is occupied; choose another --spawn-index")

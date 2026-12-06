@@ -11,6 +11,13 @@ from typing import Any
 
 from .controls import VehicleCommand
 
+MASS_PROXY_PREFIXES: tuple[str, ...] = ("vehicle.mass.", "walker.mass.")
+
+
+def is_mass_proxy_type(type_id: str) -> bool:
+    """Return True for read-only CitySample Mass traffic or crowd proxy actors."""
+    return type_id.startswith(MASS_PROXY_PREFIXES)
+
 
 class SynchronizationError(RuntimeError):
     """The simulators cannot continue in lockstep."""
@@ -191,8 +198,13 @@ class CarlaSession:
                     f"{self.server_version!r} differ; install the wheel supplied "
                     "with this CARLA server build"
                 )
-            if not str(self.vehicle.type_id).startswith("vehicle."):
-                raise ValueError("Expected a CARLA vehicle actor")
+            vehicle_type = str(self.vehicle.type_id)
+            if not vehicle_type.startswith("vehicle.") or is_mass_proxy_type(
+                vehicle_type
+            ):
+                raise ValueError(
+                    "Expected a controllable CARLA vehicle actor, not a Mass proxy"
+                )
             if self.vehicle.get_world().id != self.world.id:
                 raise ValueError("Vehicle and client belong to different CARLA worlds")
             original = self.world.get_settings()

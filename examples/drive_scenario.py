@@ -15,7 +15,7 @@ import json
 import math
 import os
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -143,7 +143,7 @@ def main() -> int:
         )
     recorder = DriveRecorder() if args.record else None
     report: dict[str, Any] = {
-        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "started_utc": datetime.now(UTC).isoformat(),
         "scenario": args.scenario,
         "backend": args.backend,
         "fast": args.fast,
@@ -168,7 +168,14 @@ def main() -> int:
             client = carla.Client(args.host, args.port)
             client.set_timeout(args.timeout)
             world = client.get_world()
-            spawn = world.get_map().get_spawn_points()[args.spawn]
+            spawn_points = world.get_map().get_spawn_points()
+            if not 0 <= args.spawn < len(spawn_points):
+                map_name = world.get_map().name
+                raise ValueError(
+                    f"--spawn {args.spawn} is out of range for map {map_name!r} "
+                    f"({len(spawn_points)} spawn points)"
+                )
+            spawn = spawn_points[args.spawn]
             start = world.get_map().get_waypoint(spawn.location)
             for change in scenario.lane_changes:
                 side = (
@@ -185,9 +192,16 @@ def main() -> int:
             scenario = replace(
                 scenario, lane=lane_from_carla(world.get_map(), spawn, length=length)
             )
-            vehicle = world.try_spawn_actor(
-                world.get_blueprint_library().find(args.blueprint), spawn
-            )
+            if str(args.blueprint).startswith("vehicle.mass."):
+                raise ValueError("Cannot drive a read-only Mass proxy blueprint")
+            ego_blueprint = world.get_blueprint_library().find(args.blueprint)
+            if (
+                hasattr(ego_blueprint, "has_attribute")
+                and ego_blueprint.has_attribute("role_name")
+                and hasattr(ego_blueprint, "set_attribute")
+            ):
+                ego_blueprint.set_attribute("role_name", "hero")
+            vehicle = world.try_spawn_actor(ego_blueprint, spawn)
             if vehicle is None:
                 raise RuntimeError("Could not spawn the ego vehicle")
             cleanup.append(vehicle.destroy)
@@ -269,7 +283,7 @@ def main() -> int:
                 close()
             except Exception as error:  # pragma: no cover - evidence only
                 report.setdefault("cleanup_errors", []).append(str(error))
-        report["finished_utc"] = datetime.now(timezone.utc).isoformat()
+        report["finished_utc"] = datetime.now(UTC).isoformat()
         if recorder is not None and len(recorder):
             recorder.metadata.update(scenario=args.scenario, backend=args.backend)
             report["recorded"] = sorted(

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sys
+import warnings
+from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -12,7 +15,13 @@ import pytest
 def source_model() -> Any:
     pytest.importorskip("myosuite.core.model_builder")
     myo_sim = pytest.importorskip("myo_sim")
-    return myo_sim.load_spec("myofullbody").compile()
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="Attaching a spec with an empty prefix.*",
+            category=UserWarning,
+        )
+        return myo_sim.load_spec("myofullbody").compile()
 
 
 @pytest.fixture(scope="module", params=[False, True], ids=["complete", "pruned"])
@@ -131,3 +140,141 @@ def test_seated_body_compiles_and_advances_with_native_muscle_state(
     for name in ("qpos", "qvel", "qacc", "act", "actuator_force", "ten_length"):
         assert np.all(np.isfinite(getattr(data, name))), name
     assert data.time == pytest.approx(5 * model.opt.timestep)
+
+
+def test_posture_locks_respect_nonzero_qpos0_and_nonscalar_joints(
+    source_model: Any, seated_model: Any
+) -> None:
+    import mujoco
+    from myosuite.core.model_builder import ModelBuilder
+
+    from myosuite_carla.fullbody import (
+        FREE_JOINT_PREFIXES,
+        FullBodyDriverConfig,
+        _body_spec,
+        _posture,
+    )
+
+    assert ModelBuilder is not None
+    model, _ = seated_model
+    scalar = {int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE)}
+    expected = _posture(FullBodyDriverConfig(), source_model)
+    seated_names = {model.joint(i).name for i in range(model.njnt)}
+    for index in range(source_model.njnt):
+        name = source_model.joint(index).name
+        if int(source_model.jnt_type[index]) not in scalar and not name.startswith(
+            FREE_JOINT_PREFIXES
+        ):
+            assert name not in seated_names
+    for eq_index in range(model.neq):
+        eq_name = model.equality(eq_index).name
+        if not eq_name.startswith("seat_"):
+            continue
+        joint_id = int(model.eq_obj1id[eq_index])
+        joint_name = model.joint(joint_id).name
+        q0 = float(model.qpos0[model.jnt_qposadr[joint_id]])
+        target = expected.get(joint_name, q0)
+        assert q0 + float(model.eq_data[eq_index, 0]) == pytest.approx(
+            target, abs=1e-12
+        )
+    ball_joints = [
+        source_model.joint(i).name
+        for i in range(source_model.njnt)
+        if int(source_model.jnt_type[i]) == int(mujoco.mjtJoint.mjJNT_BALL)
+    ]
+    if ball_joints:
+        with pytest.raises(ValueError, match="scalar"):
+            _body_spec(FullBodyDriverConfig(posture=((ball_joints[0], 0.1),)))
+
+
+def test_copy_pose_preserves_multislot_joint_quaternions() -> None:
+    import mujoco
+
+    from myosuite_carla.fullbody import _copy_pose
+
+    source = mujoco.MjModel.from_xml_string(
+        "<mujoco><worldbody>"
+        '<body name="root"><freejoint name="free_jnt"/><geom size="0.05" mass="1"/>'
+        '<body name="arm"><joint name="ball_jnt" type="ball"/>'
+        '<geom size="0.05" mass="1"/>'
+        '<body name="forearm"><joint name="slide_jnt" type="slide" axis="1 0 0"/>'
+        '<joint name="hinge_jnt" type="hinge" axis="0 0 1"/>'
+        '<geom size="0.05" mass="1"/></body></body></body>'
+        "</worldbody></mujoco>"
+    )
+    target = mujoco.MjModel.from_xml_string(
+        "<mujoco><worldbody>"
+        '<body name="pedal"><joint name="pedal_jnt" type="slide" axis="0 1 0"/>'
+        '<geom size="0.05" mass="1"/></body>'
+        '<body name="root"><freejoint name="free_jnt"/><geom size="0.05" mass="1"/>'
+        '<body name="arm"><joint name="ball_jnt" type="ball"/>'
+        '<geom size="0.05" mass="1"/>'
+        '<body name="forearm"><joint name="slide_jnt" type="slide" axis="1 0 0"/>'
+        '<joint name="hinge_jnt" type="hinge" axis="0 0 1"/>'
+        '<geom size="0.05" mass="1"/></body></body></body>'
+        "</worldbody></mujoco>"
+    )
+    qpos = np.array(
+        [0.1, -0.2, 0.3, 0.5, 0.5, -0.5, 0.5, 0.6, 0.0, -0.8, 0.0, 0.04, -0.35]
+    )
+    data = mujoco.MjData(target)
+    data.qpos[0] = 0.02
+    _copy_pose(source, qpos, target, data)
+    assert data.qpos[0] == pytest.approx(0.02)
+    np.testing.assert_allclose(data.qpos[1:], qpos, atol=1e-15)
+
+
+@pytest.mark.parametrize(
+    ("version_str", "accepted"),
+    [
+        ("0.2.3", False),
+        ("0.2.5", False),
+        ("invalid", False),
+        ("0.3.0.dev0", True),
+        ("0.3.0", True),
+        ("0.4.1", True),
+        ("1.0.0", True),
+    ],
+)
+def test_runtime_guard_rejects_myo_sim_older_than_03(
+    monkeypatch: pytest.MonkeyPatch, version_str: str, accepted: bool
+) -> None:
+    from myosuite_carla._myo_sim import check_myo_sim_module, require_myo_sim
+    from myosuite_carla.fullbody import _load_raw_body_spec
+
+    fake = ModuleType("myo_sim")
+    fake.__version__ = version_str
+    fake.holzbaur_to_gh_quat = lambda *args, **kwargs: None  # type: ignore[attr-defined]
+    if accepted:
+        assert check_myo_sim_module(fake) is fake
+    else:
+        with pytest.raises(RuntimeError, match="myo-sim >= 0.3.0"):
+            check_myo_sim_module(fake)
+        monkeypatch.setitem(sys.modules, "myo_sim", fake)
+        with pytest.raises(RuntimeError, match="myo-sim >= 0.3.0"):
+            require_myo_sim()
+        with pytest.raises(RuntimeError, match="myo-sim >= 0.3.0"):
+            _load_raw_body_spec()
+
+
+def test_glenohumeral_shoulder_posture_override_rotates_humerus(
+    source_model: Any,
+) -> None:
+    import mujoco
+
+    from myosuite_carla.fullbody import FullBodyDriverConfig, _body_spec
+
+    default_model = _body_spec(FullBodyDriverConfig()).compile()
+    raised_model = _body_spec(
+        FullBodyDriverConfig(
+            posture=(("shoulder_elv_r", 0.95), ("shoulder_elv_l", 0.95))
+        )
+    ).compile()
+    default_data = mujoco.MjData(default_model)
+    raised_data = mujoco.MjData(raised_model)
+    mujoco.mj_kinematics(default_model, default_data)
+    mujoco.mj_kinematics(raised_model, raised_data)
+    for side in ("r", "l"):
+        ulna_default = default_data.xpos[default_model.body(f"ulna_{side}").id]
+        ulna_raised = raised_data.xpos[raised_model.body(f"ulna_{side}").id]
+        assert np.linalg.norm(ulna_raised - ulna_default) > 0.03

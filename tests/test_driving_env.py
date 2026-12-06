@@ -15,11 +15,7 @@ from myosuite_carla import DriveRecorder, FullBodyDriverConfig
 @pytest.fixture(scope="module")
 def driver() -> Any:
     pytest.importorskip("myosuite.core.model_builder")
-    myo_sim = pytest.importorskip("myo_sim")
-    try:
-        myo_sim.load_spec("myofullbody")
-    except Exception as error:  # pragma: no cover - depends on myo-sim release
-        pytest.skip(f"myo_sim has no myofullbody: {error}")
+    pytest.importorskip("myo_sim")
     from myosuite_carla import build_fullbody_driver
 
     return build_fullbody_driver(FullBodyDriverConfig.fast())

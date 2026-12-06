@@ -21,7 +21,7 @@ import io
 import json
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 ENDPOINT = "https://data.transportation.gov/resource/8ect-6jqj.csv"
@@ -98,7 +98,7 @@ def main() -> int:
         "order": "global_time,vehicle_id",
         "rows": total,
         "sha256_of_rows": digest.hexdigest(),
-        "downloaded_utc": datetime.now(timezone.utc).isoformat(),
+        "downloaded_utc": datetime.now(UTC).isoformat(),
     }
     args.output.with_suffix(".json").write_text(
         json.dumps(manifest, indent=1), encoding="utf-8"

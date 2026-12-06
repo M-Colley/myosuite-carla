@@ -7,7 +7,7 @@ import hashlib
 import importlib.util
 from collections import Counter
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from itertools import product
 from pathlib import Path
 from typing import Any
@@ -357,7 +357,7 @@ def main() -> int:
     if destination.exists() or (args.stage == "fit" and any(args.out.iterdir())):
         raise FileExistsError("Existing objective ablation evidence must be preserved")
     report = {
-        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "started_utc": datetime.now(UTC).isoformat(),
         "design_sha256": sha(args.design),
         "source_sha256": sources(),
         "source_hash_normalization": "LF line endings",
@@ -443,7 +443,7 @@ def main() -> int:
         report.update(
             compare(report["models"]["derivative"], report["models"]["rollout"], design)
         )
-    report["finished_utc"] = datetime.now(timezone.utc).isoformat()
+    report["finished_utc"] = datetime.now(UTC).isoformat()
     HISTORICAL.save(destination, report)
     if args.stage == "fit":
         HISTORICAL.save(

@@ -7,7 +7,7 @@ import hashlib
 import json
 from collections import Counter
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -199,7 +199,7 @@ def main() -> int:
     if args.stage == "fit" and any(args.out.iterdir()):
         raise ValueError("Fitting requires an empty result directory")
     report: dict[str, Any] = {
-        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "started_utc": datetime.now(UTC).isoformat(),
         "design_sha256": digest,
         "use_pitch": False,
         "measured_speed": False,
@@ -314,7 +314,7 @@ def main() -> int:
             else "experimental_calibration"
         )
         report["parameters"] = params.as_dict()
-    report["finished_utc"] = datetime.now(timezone.utc).isoformat()
+    report["finished_utc"] = datetime.now(UTC).isoformat()
     write_json(destination, report)
     print(f"Saved {destination}", flush=True)
     return 0

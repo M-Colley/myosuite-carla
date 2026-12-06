@@ -8,12 +8,13 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import mujoco
 import numpy as np
 
+from ._myo_sim import ensure_supported_myo_sim_if_loaded
 from .bridge import CarlaBridge
 from .cockpit import CockpitConfig, PedalConfig, SteeringConfig, add_cockpit
 from .controls import VehicleCommand
@@ -25,7 +26,12 @@ from .inputs import (
     SensorValue,
     UnipolarCalibration,
 )
-from .session import CarlaSession, SessionConfig, VehicleTelemetry
+from .session import (
+    CarlaSession,
+    SessionConfig,
+    VehicleTelemetry,
+    is_mass_proxy_type,
+)
 
 
 @dataclass
@@ -133,6 +139,7 @@ def build_muscle_driver(control: str, *, contacts_enabled: bool = True) -> Muscl
         ModelBuilder.from_spec(source).attach_fragment("finger").set_timestep(0.0005),
         config,
     )
+    ensure_supported_myo_sim_if_loaded()
     if not contacts_enabled:
 
         def remove_contacts(spec: mujoco.MjSpec) -> mujoco.MjSpec:
@@ -191,14 +198,33 @@ def _yaw_delta(start: float, end: float) -> float:
     return (end - start + 180) % 360 - 180
 
 
+def _is_controllable_four_wheel_blueprint(blueprint: Any) -> bool:
+    blueprint_id = str(blueprint.id)
+    return (
+        blueprint_id.startswith("vehicle.")
+        and not is_mass_proxy_type(blueprint_id)
+        and blueprint.has_attribute("number_of_wheels")
+        and int(blueprint.get_attribute("number_of_wheels")) == 4
+    )
+
+
+def _set_blueprint_role(blueprint: Any, role_name: str = "hero") -> Any:
+    if (
+        hasattr(blueprint, "has_attribute")
+        and blueprint.has_attribute("role_name")
+        and hasattr(blueprint, "set_attribute")
+    ):
+        blueprint.set_attribute("role_name", role_name)
+    return blueprint
+
+
 def _select_blueprint(world: Any, blueprint_id: str | None) -> str:
     library = world.get_blueprint_library()
     if blueprint_id is None:
         candidates = sorted(
             blueprint.id
             for blueprint in library.filter("vehicle.*")
-            if blueprint.has_attribute("number_of_wheels")
-            and int(blueprint.get_attribute("number_of_wheels")) == 4
+            if _is_controllable_four_wheel_blueprint(blueprint)
         )
         _require(candidates, "CARLA has no four-wheeled vehicle blueprints")
         return (
@@ -208,20 +234,32 @@ def _select_blueprint(world: Any, blueprint_id: str | None) -> str:
         )
     blueprint = library.find(blueprint_id)
     _require(
-        blueprint.id.startswith("vehicle.")
-        and blueprint.has_attribute("number_of_wheels")
-        and int(blueprint.get_attribute("number_of_wheels")) == 4,
-        "Use a four-wheeled vehicle blueprint",
+        _is_controllable_four_wheel_blueprint(blueprint),
+        "Use a controllable four-wheeled vehicle blueprint",
     )
     return str(blueprint.id)
 
 
 def _spawn(world: Any, blueprint_id: str) -> Any:
-    blueprint = world.get_blueprint_library().find(blueprint_id)
+    blueprint = _set_blueprint_role(
+        world.get_blueprint_library().find(blueprint_id), "hero"
+    )
     road_map = world.get_map()
+    origin = None
+    get_spectator = getattr(world, "get_spectator", None)
+    if callable(get_spectator):
+        try:
+            origin = get_spectator().get_location()
+        except Exception:
+            origin = None
     candidates = sorted(
         road_map.get_spawn_points(),
         key=lambda pose: (
+            0.0
+            if origin is None
+            else round(
+                math.hypot(pose.location.x - origin.x, pose.location.y - origin.y), 3
+            ),
             pose.location.x,
             pose.location.y,
             pose.location.z,
@@ -449,7 +487,7 @@ def run_live_validation(
     """
     report: dict[str, Any] = {
         "status": "failed",
-        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "started_utc": datetime.now(UTC).isoformat(),
         "host": host,
         "port": port,
         "mujoco_version": mujoco.__version__,
@@ -497,4 +535,4 @@ def run_live_validation(
         report["error"] = {"type": type(error).__name__, "message": str(error)}
         raise LiveValidationError(str(error), report) from error
     finally:
-        report["finished_utc"] = datetime.now(timezone.utc).isoformat()
+        report["finished_utc"] = datetime.now(UTC).isoformat()

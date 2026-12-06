@@ -6,9 +6,9 @@ driver to a **CARLA 1.0 / Unreal Engine 5.8** vehicle. Muscles move the limbs;
 limbs contact passive pedals and a steering wheel; measured mechanism travel or
 contact force becomes `carla.VehicleControl`. CARLA simulates the vehicle.
 
-**Compatibility target:** MyoSuite 3.1.0 or current `dev`, with CARLA 1.0 and its matching Python client. [VALIDATION.md](VALIDATION.md) records exact dependency versions, imported runtime paths, offline results and live measurements.
+**Compatibility target:** Python 3.11+, MuJoCo 3.16 through 4.x, MyoSuite 3.1.0 or current `dev` paired with `myo-sim >= 0.3.0`, and CARLA 1.0 (including [`citysample-carla` 1.4.0](https://github.com/M-Colley/citysample-carla/releases/tag/v1.4.0)) with its matching Python client. [VALIDATION.md](VALIDATION.md) records exact dependency versions, imported runtime paths, offline results and live measurements.
 
-The revised MyoHand from `myo_sim` PR 147 also runs in the offline driver with a pinned MyoSuite development commit. The driver resolves the revised muscle names and preserves native tendon constraints. The proposed model has 510 actuators. [Model proposal](https://github.com/MyoHub/myo_sim/pull/147), [validation](VALIDATION.md#revised-myosim-model-on-2026-11-18).
+Musculoskeletal drivers require `myo-sim >= 0.3.0` and reject earlier `0.2.x` releases at runtime. On `myo-sim` 0.3, `myofullbody` provides 548 muscles (`FullBodyDriverConfig.fast()` retains 134 driving muscles) and gimbal-lock-free `gh_joint_{r,l}` glenohumeral ball joints locked from clinical Holzbaur shoulder posture coordinates.
 
 Live validation passed against the official CARLA 1.0 package with a physics only server (`-nullrhi`). The complete primary suite passed 546 tests with one optional OpenSim skip. The MyoSuite development snapshot also passed all four live tests. The 416 muscle body passed all 13 driving checks. Applied controls, frame timing, actor cleanup and world restoration passed. The [retained evidence](evidence/carla-1.0-myosuite-3.1-2026-11-17/summary.json) identifies the exact package, client wheel and dependency sources.
 
@@ -52,27 +52,29 @@ The package provides:
 
 For a clean Windows PC, follow [NEW_PC_SETUP.md](NEW_PC_SETUP.md) for the CARLA 1.0 package, MyoSuite installation, matching client wheel, server startup and live tests. Use the Python minor version supplied by the server's wheel. Python 3.12 is used for the local validation.
 
-MyoSuite 3.1.0 includes the public `myosuite.core.model_builder.ModelBuilder` API. Install the release with the `myosuite` extra:
+MyoSuite 3.1.0 includes the public `myosuite.core.model_builder.ModelBuilder` API. Install the release with the `myosuite` extra, install `myo-sim >= 0.3.0`, and install the matching CARLA wheel:
 
 ```shell
-python -m pip install -c constraints/myosuite-3.1.txt -e ".[myosuite,test,data,analysis]"
+python -m pip install -c constraints/myosuite-3.1.txt "myosuite==3.1.0" -e ".[myosuite,test,data,analysis]"
+python -m pip install --no-deps -e ../myo_sim-v0.3
 python -m pip install /path/to/CARLA-1.0/PythonAPI/carla/dist/<matching-wheel>.whl
 ```
 
-For MyoSuite development, keep its source checkout separate and install it into the same environment:
+For MyoSuite development, keep its source checkout separate and install it into the same environment with `myo-sim >= 0.3.0`:
 
 ```shell
 git clone --branch dev https://github.com/MyoHub/myosuite.git ../myosuite
 python -m pip install -c constraints/myosuite-3.1.txt -e ../myosuite -e ".[myosuite,test,data,analysis]"
+python -m pip install --no-deps -e ../myo_sim-v0.3
 ```
 
-The constraint keeps `mjviser` below 0.0.17. That viewer release installs `mujoco-core` 4 into the same module namespace as MuJoCo 3. A fresh unconstrained MyoSuite 3.1 installation reproduced this conflict. The bridge requires MuJoCo 3.6 or newer within major version 3. CI checks the imported MuJoCo version against its installed distribution.
+The standalone bridge supports Python 3.11+, MuJoCo 3.16 through major version 4, and Gymnasium 1.x. MyoSuite 3.1 requires MuJoCo 3, so `constraints/myosuite-3.1.txt` holds MuJoCo at `>=3.16,<4` and keeps `mjviser` below 0.0.17. That viewer release installs `mujoco-core` 4 into the same module namespace as MuJoCo 3, and a fresh unconstrained MyoSuite 3.1 installation reproduced this conflict. CI checks the imported MuJoCo version against its installed distribution across both MuJoCo 3 and MuJoCo 4 tracks.
 
 An environment that already contains `mujoco-core` needs its overlapping files removed and MuJoCo 3 restored after applying the constrained installation:
 
 ```shell
 python -m pip uninstall -y mujoco-core
-python -m pip install --force-reinstall --no-deps "mujoco>=3.6,<4"
+python -m pip install --force-reinstall --no-deps "mujoco>=3.16,<4"
 python -c "import importlib.metadata as m, mujoco; print(mujoco.__version__); assert mujoco.__version__ == m.version('mujoco')"
 python -m pip check
 ```
@@ -639,4 +641,4 @@ With `CARLA_BRIDGE_LIVE=1`, `tests/test_live_fullbody.py` also runs the
 full-body drive and writes `CARLA_FULLBODY_OUTPUT`
 (default `artifacts/carla-fullbody.json`).
 
-The [CI workflow](.github/workflows/ci.yml) tests MyoSuite 3.1.0 and a separate `dev` checkout on Linux and Windows, including MuJoCo 3.6. Both tracks also run the embodied human integration. Installation applies the shared constraint and verifies the actual imported physics runtime. The manual `live_carla` option runs physical control, session and full body tests on a `self-hosted, carla-1.0` runner. Configure that runner with the matching CARLA wheel and an already running exclusive server. Set `CARLA_HOST`/`CARLA_PORT` for a remote server and `CARLA_BUILD_REF`/`CARLA_BUILD_COMMIT` for its actual build. The job uploads measured JSON and JUnit results on success and failure. Hosted offline jobs provide CPU and API compatibility evidence.
+The [CI workflow](.github/workflows/ci.yml) tests the standalone CPU bridge on Linux and Windows across Python 3.11, 3.13 and 3.14 on both MuJoCo 3 (`>=3.16,<4`) and MuJoCo 4 (`>=4,<5`), and provides workflow dispatch jobs for full `myo-sim >= 0.3.0` and `embodied-human` integration as well as live `carla-1.0` server validation. Configure the live runner with the matching CARLA wheel and an already running exclusive server. Set `CARLA_HOST`/`CARLA_PORT` for a remote server and `CARLA_BUILD_REF`/`CARLA_BUILD_COMMIT` for its actual build. The job uploads measured JSON and JUnit results on success and failure. Hosted offline jobs provide CPU and API compatibility evidence.

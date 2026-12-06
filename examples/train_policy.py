@@ -27,7 +27,7 @@ import json
 import platform
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -153,7 +153,7 @@ def main() -> int:
         )
     model.set_logger(configure(str(output), ["csv"]))
     record: dict = {
-        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "created_utc": datetime.now(UTC).isoformat(),
         "args": {key: str(value) for key, value in vars(args).items()},
         "stages": list(stages),
         "commit": _commit(),

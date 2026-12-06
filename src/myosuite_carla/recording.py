@@ -27,7 +27,7 @@ import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -173,6 +173,11 @@ class Recording:
             array = getattr(self, name)
             if self.muscles and array.shape != (frames, len(self.muscles)):
                 raise ValueError(f"{name} must be (frames, muscles)")
+            if self.joints and not self.muscles:
+                if array.shape == (0, 0):
+                    setattr(self, name, np.zeros((frames, 0), dtype=float))
+                elif array.shape != (frames, 0):
+                    raise ValueError(f"{name} must be (frames, muscles)")
 
     @property
     def time(self) -> NDArray[np.float64]:
@@ -289,11 +294,15 @@ class Recording:
             )
             muscles = tuple(meta["muscles"])
             body["muscles"] = muscles
+            frames = len(typed["time_s"])
             for name in ("activation", "force"):
-                table = _read_csv(root / resources[name]["path"])
-                body[name] = np.column_stack(
-                    [np.asarray(table[muscle], dtype=float) for muscle in muscles]
-                )
+                if muscles:
+                    table = _read_csv(root / resources[name]["path"])
+                    body[name] = np.column_stack(
+                        [np.asarray(table[muscle], dtype=float) for muscle in muscles]
+                    )
+                else:
+                    body[name] = np.zeros((frames, 0), dtype=float)
         return cls(columns=typed, metadata=meta.get("metadata", {}), **body)
 
 
@@ -468,7 +477,7 @@ class DriveRecorder:
             columns["lon_deg"] = np.asarray([point[0] for point in points])
             columns["lat_deg"] = np.asarray([point[1] for point in points])
         metadata = {
-            "created_utc": datetime.now(timezone.utc).isoformat(),
+            "created_utc": datetime.now(UTC).isoformat(),
             "mujoco_version": mujoco.__version__,
             **self.metadata,
         }
@@ -583,9 +592,7 @@ def _write_tables(recording: Recording, root: Path) -> dict[str, Path]:
     package = {
         "profile": "tabular-data-package",
         "name": "myosuite-carla-drive",
-        "created": recording.metadata.get(
-            "created_utc", datetime.now(timezone.utc).isoformat()
-        ),
+        "created": recording.metadata.get("created_utc", datetime.now(UTC).isoformat()),
         "resources": resources,
         "myosuite_carla": {
             "metadata": recording.metadata,

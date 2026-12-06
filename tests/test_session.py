@@ -188,6 +188,20 @@ def test_borrowed_vehicle_is_never_destroyed_on_startup_error(simulation: Any) -
     assert simulation.vehicle.destroy_count == 0
 
 
+@pytest.mark.parametrize(
+    "proxy_type",
+    ["vehicle.mass.citysample", "vehicle.mass.bus", "walker.mass.citysample"],
+)
+def test_mass_proxy_actor_is_rejected_before_world_mutation(
+    simulation: Any, proxy_type: str
+) -> None:
+    simulation.vehicle.type_id = proxy_type
+    with pytest.raises(ValueError, match="Mass proxy"):
+        simulation.session().start()
+    assert simulation.world.events == []
+    assert simulation.vehicle.destroy_count == 0
+
+
 def test_owned_vehicle_is_destroyed_once_on_startup_error(simulation: Any) -> None:
     simulation.client.server_version = "different"
     session = simulation.session(own_vehicle=True)

@@ -1,6 +1,6 @@
-# Use with a MyoSuite 3.1 release or development CPU installation.
+# Use with a MyoSuite 3.1 release or development CPU installation and myo-sim >= 0.3.0.
 # Keep the bridge's supported MuJoCo 3 runtime.
-mujoco>=3.6,<4
+mujoco>=3.16,<4
 # mjviser 0.0.17 depends on mujoco-core 4.0.1. Its files overwrite the mujoco
 # module while the mujoco 3 distribution metadata remains installed.
 mjviser<0.0.17

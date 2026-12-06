@@ -85,7 +85,14 @@ def main() -> int:
             client = carla.Client(args.host, args.port or 2000)
             client.set_timeout(20.0)
             world = client.get_world()
-            spawn = world.get_map().get_spawn_points()[args.spawn]
+            spawn_points = world.get_map().get_spawn_points()
+            if not 0 <= args.spawn < len(spawn_points):
+                map_name = world.get_map().name
+                raise ValueError(
+                    f"--spawn {args.spawn} is out of range for map {map_name!r} "
+                    f"({len(spawn_points)} spawn points)"
+                )
+            spawn = spawn_points[args.spawn]
             from myosuite_carla import CarlaSession
             from myosuite_carla.carla_scenario import lane_from_carla, teleport
 
@@ -93,9 +100,16 @@ def main() -> int:
             scenario = replace(
                 scenario, lane=lane_from_carla(world.get_map(), spawn, length=length)
             )
-            vehicle = world.spawn_actor(
-                world.get_blueprint_library().find(args.blueprint), spawn
-            )
+            if str(args.blueprint).startswith("vehicle.mass."):
+                raise ValueError("Cannot drive a read-only Mass proxy blueprint")
+            ego_blueprint = world.get_blueprint_library().find(args.blueprint)
+            if (
+                hasattr(ego_blueprint, "has_attribute")
+                and ego_blueprint.has_attribute("role_name")
+                and hasattr(ego_blueprint, "set_attribute")
+            ):
+                ego_blueprint.set_attribute("role_name", "hero")
+            vehicle = world.spawn_actor(ego_blueprint, spawn)
 
             cleanup.callback(vehicle.destroy)
             session = CarlaSession(

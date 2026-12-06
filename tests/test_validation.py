@@ -15,6 +15,7 @@ from myosuite_carla.validation import build_muscle_driver
 def test_fixture_sustains_muscle_contact_for_vehicle_trial(
     control: str, excitation: float
 ) -> None:
+    pytest.importorskip("myosuite.core.model_builder")
     driver = build_muscle_driver(control)
     channel = "steer" if control == "steering" else control
     for _ in range(150):
@@ -29,6 +30,7 @@ def test_fixture_sustains_muscle_contact_for_vehicle_trial(
 
 
 def test_validation_fixture_rejects_external_forces_and_invalid_excitation() -> None:
+    pytest.importorskip("myosuite.core.model_builder")
     driver = build_muscle_driver("throttle")
     with pytest.raises(ValueError, match="excitation"):
         driver.advance(float("nan"))

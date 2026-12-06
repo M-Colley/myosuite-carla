@@ -18,7 +18,7 @@ import sys
 import time
 from contextlib import ExitStack
 from dataclasses import asdict, is_dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -285,7 +285,7 @@ def main() -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     report: dict[str, Any] = {
         "status": "failed",
-        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "started_utc": datetime.now(UTC).isoformat(),
         "seed": args.seed,
         "scenario": args.scenario,
         "telemetry_only": args.telemetry_only,
@@ -337,7 +337,11 @@ def main() -> int:
         client = carla.Client(args.host, args.port)
         client.set_timeout(60)
         world = client.get_world()
-        before_actors = {actor.id for actor in world.get_actors()}
+        before_actors = {
+            actor.id
+            for actor in world.get_actors()
+            if not str(actor.type_id).startswith(("vehicle.mass.", "walker.mass."))
+        }
         before_settings = {
             name: getattr(world.get_settings(), name) for name in setting_names
         }
@@ -349,7 +353,14 @@ def main() -> int:
             sys.modules.get("myosuite"), "__file__", None
         )
         with ExitStack() as stack:
-            spawn = world.get_map().get_spawn_points()[args.spawn]
+            spawn_points = world.get_map().get_spawn_points()
+            if not 0 <= args.spawn < len(spawn_points):
+                map_name = world.get_map().name
+                raise ValueError(
+                    f"--spawn {args.spawn} is out of range for map {map_name!r} "
+                    f"({len(spawn_points)} spawn points)"
+                )
+            spawn = spawn_points[args.spawn]
             lane = lane_from_carla(
                 world.get_map(), spawn, length=max(180.0, args.seconds * 12.0)
             )
@@ -366,9 +377,14 @@ def main() -> int:
                 if args.scenario == "lead_brake"
                 else None,
             )
-            vehicle = world.spawn_actor(
-                world.get_blueprint_library().find("vehicle.nissan.patrol"), spawn
-            )
+            ego_blueprint = world.get_blueprint_library().find("vehicle.nissan.patrol")
+            if (
+                hasattr(ego_blueprint, "has_attribute")
+                and ego_blueprint.has_attribute("role_name")
+                and hasattr(ego_blueprint, "set_attribute")
+            ):
+                ego_blueprint.set_attribute("role_name", "hero")
+            vehicle = world.spawn_actor(ego_blueprint, spawn)
             stack.callback(cleanup, "ego", vehicle.destroy)
             vehicle.set_autopilot(False)
             session = CarlaSession(
@@ -564,7 +580,14 @@ def main() -> int:
             )
             report["actors_restored"] = (
                 world is not None
-                and {actor.id for actor in world.get_actors()} == before_actors
+                and {
+                    actor.id
+                    for actor in world.get_actors()
+                    if not str(actor.type_id).startswith(
+                        ("vehicle.mass.", "walker.mass.")
+                    )
+                }
+                == before_actors
             )
         except Exception as error:
             report["world_settings_restored"] = False

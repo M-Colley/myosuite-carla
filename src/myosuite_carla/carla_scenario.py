@@ -14,6 +14,7 @@ from typing import Any
 
 from .controls import VehicleCommand
 from .scenario import Lane, Scenario, ScenarioMonitor, VehicleFootprint
+from .session import is_mass_proxy_type
 
 
 def vehicle_footprint(actor: Any) -> VehicleFootprint:
@@ -73,6 +74,8 @@ class CarlaLeadVehicle:
         height: float = 0.3,
         api: Any | None = None,
     ) -> None:
+        if is_mass_proxy_type(str(blueprint)):
+            raise ValueError("Lead vehicle cannot use a read-only Mass proxy blueprint")
         self.monitor = monitor
         self.world = world
         self.blueprint = blueprint
@@ -90,6 +93,12 @@ class CarlaLeadVehicle:
         self.api = api
         self._z = float(ego_z) + self.height
         blueprint = self.world.get_blueprint_library().find(self.blueprint)
+        if (
+            hasattr(blueprint, "has_attribute")
+            and blueprint.has_attribute("role_name")
+            and hasattr(blueprint, "set_attribute")
+        ):
+            blueprint.set_attribute("role_name", "scenario")
         self.actor = self.world.spawn_actor(blueprint, self._transform(pose))
         self.actor.set_simulate_physics(False)
         self.monitor.set_footprints(lead=vehicle_footprint(self.actor))

@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -188,7 +188,7 @@ def main() -> int:
     ]
     columns = [FEATURES[index] for index in valid]
     report: dict[str, Any] = {
-        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "created_utc": datetime.now(UTC).isoformat(),
         "features": list(FEATURES),
         "compared_features": columns,
         "max_constant_window_fraction": args.max_constant,

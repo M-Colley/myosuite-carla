@@ -53,10 +53,12 @@ class VehicleFootprint:
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive")
+        if any(isinstance(value, bool) for value in self.center):
+            raise ValueError("center must contain two finite coordinates")
         center = tuple(float(value) for value in self.center)
         if len(center) != 2 or not all(math.isfinite(value) for value in center):
             raise ValueError("center must contain two finite coordinates")
-        if not math.isfinite(self.yaw):
+        if isinstance(self.yaw, bool) or not math.isfinite(self.yaw):
             raise ValueError("yaw must be finite")
         object.__setattr__(self, "center", center)
 
@@ -66,6 +68,34 @@ class VehicleFootprint:
             -self.length / 2, -self.width / 2, self.length / 2, self.width / 2
         )
         return translate(rotate(rectangle, self.yaw, origin=(0, 0)), *self.center)
+
+    @cached_property
+    def _vertices(self) -> tuple[tuple[float, float], ...]:
+        coords = self._local.exterior.coords[:-1]
+        return tuple((float(vx), float(vy)) for vx, vy in coords)
+
+    @cached_property
+    def _circumradius(self) -> float:
+        return max(math.hypot(vx, vy) for vx, vy in self._vertices)
+
+    @cached_property
+    def _local_bounds(self) -> tuple[float, float, float, float]:
+        return self._local.bounds
+
+    def _rotated_bounds(self, yaw_deg: float) -> tuple[float, float, float, float]:
+        rad = math.radians(yaw_deg)
+        c, s = math.cos(rad), math.sin(rad)
+        v0, v1, v2, v3 = self._vertices
+        x0, y0 = v0[0] * c - v0[1] * s, v0[0] * s + v0[1] * c
+        x1, y1 = v1[0] * c - v1[1] * s, v1[0] * s + v1[1] * c
+        x2, y2 = v2[0] * c - v2[1] * s, v2[0] * s + v2[1] * c
+        x3, y3 = v3[0] * c - v3[1] * s, v3[0] * s + v3[1] * c
+        return (
+            min(x0, x1, x2, x3),
+            min(y0, y1, y2, y3),
+            max(x0, x1, x2, x3),
+            max(y0, y1, y2, y3),
+        )
 
     def polygon(self, pose: tuple[float, float, float]) -> Polygon:
         """Return the footprint at a world ``(x, y, yaw_deg)`` pose."""
@@ -91,12 +121,27 @@ class Lane:
             raise ValueError("points must be at least two (x, y) pairs")
         if not np.all(np.isfinite(points)):
             raise ValueError("points must be finite")
-        if np.any(np.linalg.norm(np.diff(points, axis=0), axis=1) <= 0):
+        diffs = np.diff(points, axis=0)
+        lengths = np.linalg.norm(diffs, axis=1)
+        if np.any(lengths <= 0):
             raise ValueError("points must not repeat")
-        if not math.isfinite(self.width) or self.width <= 0:
+        if (
+            isinstance(self.width, bool)
+            or not math.isfinite(self.width)
+            or self.width <= 0
+        ):
             raise ValueError("width must be positive")
+        pts = tuple((float(x), float(y)) for x, y in points)
+        arr: NDArray[np.float64] = np.asarray(pts, dtype=np.float64)
+        starts = arr[:-1]
+        units = diffs / lengths[:, None]
+        cumulative = np.concatenate([[0.0], np.cumsum(lengths)])
+        yaws_deg = np.degrees(np.arctan2(units[:, 1], units[:, 0]))
+        object.__setattr__(self, "points", pts)
         object.__setattr__(
-            self, "points", tuple((float(x), float(y)) for x, y in points)
+            self,
+            "_geometry",
+            (arr, starts, units, lengths, cumulative, yaws_deg),
         )
 
     @classmethod
@@ -117,45 +162,61 @@ class Lane:
 
     @property
     def _arrays(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        points = np.asarray(self.points)
-        lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
-        return points, np.concatenate([[0.0], np.cumsum(lengths)])
+        geometry: Any = object.__getattribute__(self, "_geometry")
+        return geometry[0], geometry[4]
 
     @property
     def length(self) -> float:
         """Return the polyline length in metres."""
-        return float(self._arrays[1][-1])
+        geometry: Any = object.__getattribute__(self, "_geometry")
+        return float(geometry[4][-1])
 
     def pose(self, s: float, offset: float = 0.0) -> tuple[float, float, float]:
         """Return ``(x, y, yaw_deg)`` at distance ``s`` and a rightward offset."""
-        points, cumulative = self._arrays
-        s = float(np.clip(s, 0.0, cumulative[-1]))
-        index = int(np.clip(np.searchsorted(cumulative, s) - 1, 0, len(points) - 2))
-        direction = points[index + 1] - points[index]
-        direction /= np.linalg.norm(direction)
-        right = np.array([-direction[1], direction[0]])
-        point = points[index] + (s - cumulative[index]) * direction + offset * right
-        return (
-            float(point[0]),
-            float(point[1]),
-            math.degrees(math.atan2(direction[1], direction[0])),
+        _, starts, units, _, cumulative, yaws_deg = object.__getattribute__(
+            self, "_geometry"
         )
+        total = float(cumulative[-1])
+        clamped = 0.0 if s < 0.0 else (total if s > total else float(s))
+        if len(starts) == 1:
+            index = 0
+        else:
+            index = int(np.searchsorted(cumulative, clamped) - 1)
+            if index < 0:
+                index = 0
+            elif index >= len(starts):
+                index = len(starts) - 1
+        ux, uy = float(units[index, 0]), float(units[index, 1])
+        along = clamped - float(cumulative[index])
+        px = float(starts[index, 0]) + along * ux - offset * uy
+        py = float(starts[index, 1]) + along * uy + offset * ux
+        return px, py, float(yaws_deg[index])
 
     def project(self, x: float, y: float) -> tuple[float, float, float]:
         """Return ``(s, rightward offset, lane yaw_deg)`` of a world point."""
-        points, cumulative = self._arrays
-        starts, ends = points[:-1], points[1:]
-        directions = ends - starts
-        lengths = np.linalg.norm(directions, axis=1)
-        units = directions / lengths[:, None]
-        relative = np.array([x, y]) - starts
-        along = np.clip(np.sum(relative * units, axis=1), 0.0, lengths)
-        nearest = starts + along[:, None] * units
-        index = int(np.argmin(np.linalg.norm(nearest - np.array([x, y]), axis=1)))
-        unit = units[index]
-        offset = float(unit[0] * relative[index][1] - unit[1] * relative[index][0])
-        yaw = math.degrees(math.atan2(unit[1], unit[0]))
-        return float(cumulative[index] + along[index]), offset, yaw
+        _, starts, units, lengths, cumulative, yaws_deg = object.__getattribute__(
+            self, "_geometry"
+        )
+        xf, yf = float(x), float(y)
+        if len(starts) == 1:
+            rx = xf - float(starts[0, 0])
+            ry = yf - float(starts[0, 1])
+            ux, uy = float(units[0, 0]), float(units[0, 1])
+            seg_len = float(lengths[0])
+            along_s = rx * ux + ry * uy
+            along_s = (
+                0.0 if along_s < 0.0 else (seg_len if along_s > seg_len else along_s)
+            )
+            return along_s, ux * ry - uy * rx, float(yaws_deg[0])
+        rel_x = xf - starts[:, 0]
+        rel_y = yf - starts[:, 1]
+        along = np.clip(rel_x * units[:, 0] + rel_y * units[:, 1], 0.0, lengths)
+        dx = starts[:, 0] + along * units[:, 0] - xf
+        dy = starts[:, 1] + along * units[:, 1] - yf
+        index = int(np.argmin(dx * dx + dy * dy))
+        ux, uy = float(units[index, 0]), float(units[index, 1])
+        offset = ux * float(rel_y[index]) - uy * float(rel_x[index])
+        return float(cumulative[index] + along[index]), offset, float(yaws_deg[index])
 
 
 @dataclass(frozen=True)
@@ -192,13 +253,17 @@ class LeadVehicle:
             raise TypeError("footprint must be a VehicleFootprint")
         for name in ("gap", "speed", "deceleration", "brake_to", "acceleration"):
             value = getattr(self, name)
-            if not math.isfinite(value) or value < 0:
+            if isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and non-negative")
         if self.brake_to > self.speed:
             raise ValueError("brake_to must not exceed speed")
         profile = tuple((float(time), float(speed)) for time, speed in self.profile)
-        times = np.asarray([time for time, _ in profile])
-        speeds = np.asarray([speed for _, speed in profile])
+        times: NDArray[np.float64] = np.asarray(
+            [time for time, _ in profile], dtype=np.float64
+        )
+        speeds: NDArray[np.float64] = np.asarray(
+            [speed for _, speed in profile], dtype=np.float64
+        )
         if profile and (
             not np.all(np.isfinite(times))
             or not np.all(np.isfinite(speeds))
@@ -207,10 +272,13 @@ class LeadVehicle:
         ):
             raise ValueError("profile needs increasing times and non-negative speeds")
         object.__setattr__(self, "profile", profile)
+        object.__setattr__(self, "_profile_arrays", (times, speeds))
 
     def profile_speed(self, time: float) -> float:
         """Return the recorded speed at ``time``; requires a profile."""
-        times, speeds = zip(*self.profile)
+        if not self.profile:
+            raise ValueError("profile is empty")
+        times, speeds = object.__getattribute__(self, "_profile_arrays")
         return float(np.interp(time, times, speeds))
 
 
@@ -519,10 +587,10 @@ class ScenarioMonitor:
         x, y = telemetry.location[:2]
         s, offset, lane_yaw = scenario.lane.project(x, y)
         yaw = telemetry.rotation[1]
-        velocity = np.asarray(telemetry.velocity, dtype=float)
+        vx, vy = float(telemetry.velocity[0]), float(telemetry.velocity[1])
         heading = math.radians(yaw)
-        speed = float(velocity[0] * math.cos(heading) + velocity[1] * math.sin(heading))
-        local_bounds = self.ego_footprint.polygon((0.0, 0.0, yaw - lane_yaw)).bounds
+        speed = vx * math.cos(heading) + vy * math.sin(heading)
+        local_bounds = self.ego_footprint._rotated_bounds(yaw - lane_yaw)
         state = {
             "time": self.time,
             "s_m": s,
@@ -553,9 +621,19 @@ class ScenarioMonitor:
         if scenario.lead is not None:
             pose = self.lead_pose()
             assert pose is not None
-            ego_shape = self.ego_footprint.polygon((x, y, yaw))
-            lead_shape = self.lead_footprint.polygon(pose)
-            lead_local_bounds = self.lead_footprint._local.bounds
+            lead_local_bounds = self.lead_footprint._local_bounds
+            reach = (
+                self.ego_footprint._circumradius
+                + self.lead_footprint._circumradius
+                + 1e-3
+            )
+            dx, dy = x - pose[0], y - pose[1]
+            if dx * dx + dy * dy <= reach * reach:
+                ego_shape = self.ego_footprint.polygon((x, y, yaw))
+                lead_shape = self.lead_footprint.polygon(pose)
+                collided = ego_shape.distance(lead_shape) <= 1e-9
+            else:
+                collided = False
             in_path = (
                 lead_local_bounds[1] <= offset + local_bounds[3] + 1e-9
                 and offset + local_bounds[1] <= lead_local_bounds[3] + 1e-9
@@ -569,7 +647,7 @@ class ScenarioMonitor:
             state.update(
                 lead_present=float(in_path),
                 # One nanometre admits contact despite coordinate roundoff.
-                collision=float(ego_shape.distance(lead_shape) <= 1e-9),
+                collision=float(collided),
                 gap_m=gap,
                 lead_speed_mps=self._lead_speed,
                 lead_s_m=self._lead_s,

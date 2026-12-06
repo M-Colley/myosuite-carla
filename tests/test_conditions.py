@@ -12,11 +12,7 @@ from myosuite_carla import DriverIntent, FullBodyDriverConfig
 
 def _build(**overrides: Any) -> Any:
     pytest.importorskip("myosuite.core.muscle_conditions")
-    myo_sim = pytest.importorskip("myo_sim")
-    try:
-        myo_sim.load_spec("myofullbody")
-    except Exception as error:  # pragma: no cover - depends on myo-sim release
-        pytest.skip(f"myo_sim has no myofullbody: {error}")
+    pytest.importorskip("myo_sim")
     from myosuite_carla import build_fullbody_driver
 
     return build_fullbody_driver(FullBodyDriverConfig.fast(**overrides))
@@ -43,11 +39,22 @@ def _peak(driver: Any, name: str) -> float:
     "overrides, message",
     [
         ({"strength": 0.0}, "strength"),
+        ({"strength": True}, "strength"),
         ({"muscle_strength": (("*_l", 3.0),)}, "muscle_strength"),
+        ({"muscle_strength": (("*_l", True),)}, "muscle_strength"),
         ({"fatigue_sex": "X"}, "fatigue_sex"),
         ({"initial_fatigue": 1.0}, "initial_fatigue"),
         ({"motor_noise_signal": -0.1}, "motor_noise_signal"),
+        ({"motor_noise_signal": True}, "motor_noise_signal"),
         ({"posture": (("knee_angle_r", float("nan")),)}, "posture"),
+        ({"elbow_tone": -0.1}, "elbow_tone"),
+        ({"elbow_tone": 1.5}, "elbow_tone"),
+        ({"elbow_tone": True}, "elbow_tone"),
+        ({"elbow_gains": (4.0, 8.0)}, "elbow_gains"),
+        ({"elbow_gains": (4.0, -1.0, 0.2)}, "elbow_gains"),
+        ({"press_excitation": 1.5}, "press_excitation"),
+        ({"max_gear": True}, "max_gear"),
+        ({"fatigue": 1}, "fatigue"),
     ],
 )
 def test_condition_settings_are_validated(overrides: dict, message: str) -> None:
@@ -59,9 +66,20 @@ def test_weak_left_side_scales_forces_and_weakens_the_brake_foot(healthy: Any) -
     weak = _build(muscle_strength=(("*_l", 0.5),))
     for name in ("soleus_l", "BIClong_l", "FDP2_l"):
         assert _peak(weak, name) == pytest.approx(0.5 * _peak(healthy, name))
+        weak_id = weak.model.actuator(name).id
+        healthy_id = healthy.model.actuator(name).id
+        assert weak.model.actuator_biasprm[weak_id, 2] == pytest.approx(
+            0.5 * healthy.model.actuator_biasprm[healthy_id, 2]
+        )
+        if weak.model.nuser_actuator >= 2 and float(
+            healthy.model.actuator_user[healthy_id, 0]
+        ) in (1.0, 2.0):
+            assert weak.model.actuator_user[weak_id, 1] == pytest.approx(
+                0.5 * healthy.model.actuator_user[healthy_id, 1]
+            )
     names = {healthy.model.actuator(i).name for i in range(healthy.model.nu)}
     for muscle in ("soleus", "BIClong", "FDP2"):
-        name = f"{muscle}_r" if f"{muscle}_r" in names else muscle
+        name = f"{muscle}_r"
         assert name in names
         assert _peak(weak, name) == pytest.approx(_peak(healthy, name))
     braking = DriverIntent(left_foot=0.04)
@@ -75,6 +93,12 @@ def test_sarcopenia_halves_every_peak_force(healthy: Any) -> None:
     np.testing.assert_allclose(
         frail.model.actuator_gainprm[:, 2], 0.5 * healthy.model.actuator_gainprm[:, 2]
     )
+    if frail.model.nuser_actuator >= 2:
+        dgf = np.isin(healthy.model.actuator_user[:, 0], (1.0, 2.0))
+        np.testing.assert_allclose(
+            frail.model.actuator_user[dgf, 1],
+            0.5 * healthy.model.actuator_user[dgf, 1],
+        )
     # The cockpit is fitted to the weaker body at rest, so nothing is pressed.
     assert all(value == 0.0 for value in _hold(frail, DriverIntent(), 50).values())
 

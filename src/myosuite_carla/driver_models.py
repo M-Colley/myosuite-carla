@@ -25,6 +25,7 @@ import math
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -122,8 +123,16 @@ STEER_MAP = (
 )
 
 
-def _inverse(table: tuple[tuple[float, float], ...], value: float) -> float:
+@lru_cache(maxsize=16)
+def _table_arrays(
+    table: tuple[tuple[float, float], ...],
+) -> tuple[np.ndarray, np.ndarray]:
     inputs, intents = zip(*table)
+    return np.asarray(inputs, dtype=float), np.asarray(intents, dtype=float)
+
+
+def _inverse(table: tuple[tuple[float, float], ...], value: float) -> float:
+    inputs, intents = _table_arrays(table)
     return float(np.interp(value, inputs, intents))
 
 

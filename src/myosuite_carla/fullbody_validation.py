@@ -6,7 +6,7 @@ import importlib
 import importlib.metadata
 import math
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 import mujoco
@@ -19,7 +19,7 @@ from .fullbody import (
     build_fullbody_driver,
     summary,
 )
-from .session import CarlaSession, SessionConfig
+from .session import CarlaSession, SessionConfig, is_mass_proxy_type
 from .validation import (
     LiveValidationError,
     _check_runtime_target,
@@ -252,6 +252,14 @@ def _checks(phases: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return results
 
 
+def _client_actor_ids(world: Any) -> set[int]:
+    return {
+        actor.id
+        for actor in world.get_actors()
+        if not is_mass_proxy_type(str(getattr(actor, "type_id", "")))
+    }
+
+
 def run_fullbody_validation(
     host: str = "localhost",
     port: int = 2000,
@@ -280,7 +288,7 @@ def run_fullbody_validation(
     """
     report: dict[str, Any] = {
         "status": "failed",
-        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "started_utc": datetime.now(UTC).isoformat(),
         "host": host,
         "port": port,
         "mujoco_version": mujoco.__version__,
@@ -320,7 +328,7 @@ def run_fullbody_validation(
         original = _settings(world)
         _require(not original["synchronous_mode"], "Stop the existing ticking owner")
         report["settings_before"] = original
-        before = {actor.id for actor in world.get_actors()}
+        before = _client_actor_ids(world)
         driver = build_fullbody_driver(config)
         report["driver"] = summary(driver)
         selected = _select_blueprint(world, blueprint)
@@ -458,13 +466,11 @@ def run_fullbody_validation(
                 report["settings_restored"] = (
                     report["settings_after"] == report["settings_before"]
                 )
-                report["actor_ids_restored"] = {
-                    actor.id for actor in world.get_actors()
-                } == before
+                report["actor_ids_restored"] = _client_actor_ids(world) == before
             except Exception as error:
                 report.setdefault("cleanup_errors", []).append(str(error))
             if not (
                 report.get("settings_restored") and report.get("actor_ids_restored")
             ):
                 report["status"] = "failed"
-        report["finished_utc"] = datetime.now(timezone.utc).isoformat()
+        report["finished_utc"] = datetime.now(UTC).isoformat()
