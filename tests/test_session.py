@@ -189,16 +189,53 @@ def test_borrowed_vehicle_is_never_destroyed_on_startup_error(simulation: Any) -
 
 
 @pytest.mark.parametrize(
-    "proxy_type",
-    ["vehicle.mass.citysample", "vehicle.mass.bus", "walker.mass.citysample"],
+    ("proxy_type", "expected"),
+    [
+        ("vehicle.mass.citysample", "Mass traffic proxy"),
+        ("vehicle.mass.bus", "Mass traffic proxy"),
+        ("walker.mass.citysample", "CARLA vehicle actor"),
+    ],
 )
 def test_mass_proxy_actor_is_rejected_before_world_mutation(
-    simulation: Any, proxy_type: str
+    simulation: Any, proxy_type: str, expected: str
 ) -> None:
     simulation.vehicle.type_id = proxy_type
-    with pytest.raises(ValueError, match="Mass proxy"):
-        simulation.session().start()
+    session = simulation.session(own_vehicle=True)
+    with pytest.raises(ValueError, match=expected):
+        session.start()
+    session.close()
     assert simulation.world.events == []
+    assert simulation.vehicle.destroy_count == 0
+
+
+def test_mass_proxy_handover_promotes_vehicle_under_proxy_control_2(
+    simulation: Any,
+) -> None:
+    from conftest import FakeVehicle
+
+    simulation.vehicle.type_id = "vehicle.mass.citysample"
+    promoted = FakeVehicle(simulation.world)
+    promoted.id = simulation.vehicle.id
+    promoted.type_id = "vehicle.lincoln.mkz"
+    promoted.attributes = {"role_name": "mass_handover"}  # type: ignore[attr-defined]
+    autopilot_calls: list[bool] = []
+
+    def hand_over(enabled: bool) -> None:
+        autopilot_calls.append(enabled)
+        simulation.client.vehicle = promoted
+
+    simulation.vehicle.set_autopilot = hand_over
+    simulation.world.get_actor = lambda actor_id: (
+        promoted if autopilot_calls and actor_id == promoted.id else simulation.vehicle
+    )
+    with simulation.session(own_vehicle=True) as session:
+        assert session.vehicle is promoted
+        assert session.vehicle.type_id == "vehicle.lincoln.mkz"
+        state = session.step(VehicleCommand(throttle=0.35))
+        assert state.frame == 101
+    assert autopilot_calls == [False]
+    assert promoted.controls[0].throttle == pytest.approx(0.35)
+    assert promoted.destroy_count == 1
     assert simulation.vehicle.destroy_count == 0
 
 

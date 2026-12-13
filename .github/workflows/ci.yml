@@ -26,6 +26,7 @@ jobs:
         include:
           - {os: ubuntu-latest, python: "3.11", mujoco: "mujoco==3.16.0"}
           - {os: ubuntu-latest, python: "3.14", mujoco: "mujoco>=3.16,<4"}
+          - {os: ubuntu-latest, python: "3.15", mujoco: "mujoco>=3.16,<4"}
           - {os: windows-latest, python: "3.13", mujoco: "mujoco>=3.16,<4"}
     runs-on: ${{ matrix.os }}
     steps:
@@ -71,13 +72,17 @@ jobs:
             bridge/coverage.xml
 
   mujoco4:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.14", "3.15"]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: ${{ matrix.python }}
       - name: Install standalone bridge on MuJoCo 4 and Gymnasium 1.4
         run: python -m pip install "mujoco>=4,<5" "gymnasium>=1.4,<2" -e ".[test,lint,data,analysis,rl,video]"
       - name: Verify MuJoCo 4 runtime and dependencies
@@ -117,7 +122,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: M-Colley/embodied-human
-          ref: 8588f76683c9b33e516429f951a4bec7dd78a4ea
+          ref: 6edb668a482af68900eb9a89f09c500e3dddcd07
           path: embodied-human
       - uses: actions/setup-python@v7
         with:
@@ -125,12 +130,12 @@ jobs:
       - name: Install integrated CPU dependencies with MyoSuite 3.1
         if: matrix.myosuite == '3.1.0'
         run: |
-          python -m pip install -c bridge/constraints/myosuite-3.1.txt "myosuite==3.1.0" -e ./embodied-ui -e "./embodied-human[empirical]" -e "./bridge[myosuite,test,analysis,rl]"
+          python -m pip install -c bridge/constraints/myosuite-3.1.txt "myosuite==3.1.0" "numba>=0.59" -e ./embodied-ui -e "./embodied-human[empirical]" -e "./bridge[myosuite,test,analysis,rl]"
           python -m pip install --no-deps "${{ inputs.myo_sim_spec }}"
       - name: Install integrated CPU dependencies with MyoSuite dev
         if: matrix.myosuite == 'dev'
         run: |
-          python -m pip install -c bridge/constraints/myosuite-3.1.txt -e ./myosuite -e ./embodied-ui -e "./embodied-human[empirical]" -e "./bridge[myosuite,test,analysis,rl]"
+          python -m pip install -c bridge/constraints/myosuite-3.1.txt "numba>=0.59" -e ./myosuite -e ./embodied-ui -e "./embodied-human[empirical]" -e "./bridge[myosuite,test,analysis,rl]"
           python -m pip install --no-deps "${{ inputs.myo_sim_spec }}"
       - name: Check imported physics runtime and model builder
         run: >-
@@ -167,6 +172,7 @@ jobs:
           ../embodied-human/tests/test_driving_protocols.py
           ../embodied-human/tests/test_fixation_protocol.py
           ../embodied-human/tests/test_fixation_task.py
+          ../embodied-human/tests/test_touch_contact.py
           -q --junitxml=test-results/integration-human.xml
       - uses: actions/upload-artifact@v7
         if: always()
@@ -182,7 +188,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install standalone bridge
         run: |
-          python -m pip install -c constraints/myosuite-3.1.txt "myosuite==3.1.0" -e ".[myosuite,test]"
+          python -m pip install -c constraints/myosuite-3.1.txt "myosuite==3.1.0" "numba>=0.59" -e ".[myosuite,test]"
           if [ -n "${{ inputs.myo_sim_spec }}" ]; then
             python -m pip install --no-deps "${{ inputs.myo_sim_spec }}"
           fi

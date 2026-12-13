@@ -180,6 +180,22 @@ class CarlaSession:
         """Return whether this session can advance frames."""
         return self._active and not self._failed and not self._closed
 
+    def _hand_over_mass_vehicle(self) -> Any:
+        """Promote a CitySample v1.6+ Mass vehicle proxy to a stock CARLA vehicle."""
+        set_autopilot = getattr(self.vehicle, "set_autopilot", None)
+        get_actor = getattr(self.world, "get_actor", None)
+        if callable(set_autopilot) and callable(get_actor):
+            set_autopilot(False)
+            promoted = get_actor(self.vehicle.id)
+            if promoted is not None and not is_mass_proxy_type(
+                str(getattr(promoted, "type_id", ""))
+            ):
+                return promoted
+        raise ValueError(
+            "Mass traffic proxy remained read-only; enable "
+            "carla.MassBridge.ProxyControl 2 or pass a spawned CARLA vehicle"
+        )
+
     def start(self) -> CarlaSession:
         """Validate the build pair, acquire ticking, and capture the initial frame."""
         if self._closed or self._failed:
@@ -199,12 +215,8 @@ class CarlaSession:
                     "with this CARLA server build"
                 )
             vehicle_type = str(self.vehicle.type_id)
-            if not vehicle_type.startswith("vehicle.") or is_mass_proxy_type(
-                vehicle_type
-            ):
-                raise ValueError(
-                    "Expected a controllable CARLA vehicle actor, not a Mass proxy"
-                )
+            if not vehicle_type.startswith("vehicle."):
+                raise ValueError("Expected a CARLA vehicle actor")
             if self.vehicle.get_world().id != self.world.id:
                 raise ValueError("Vehicle and client belong to different CARLA worlds")
             original = self.world.get_settings()
@@ -212,6 +224,8 @@ class CarlaSession:
                 raise SynchronizationError(
                     "World already has a synchronous owner; stop it before taking over"
                 )
+            if is_mass_proxy_type(vehicle_type):
+                self.vehicle = self._hand_over_mass_vehicle()
             settings = self.world.get_settings()
             settings.synchronous_mode = True
             settings.fixed_delta_seconds = self.config.fixed_delta_seconds
@@ -357,13 +371,16 @@ class CarlaSession:
             except Exception as error:
                 errors.append(error)
         if self._own_vehicle:
-            try:
-                if not self.vehicle.destroy():
-                    raise RuntimeError("CARLA could not destroy the owned vehicle")
+            if is_mass_proxy_type(str(getattr(self.vehicle, "type_id", ""))):
                 self._own_vehicle = False
-                self._stop_pending = False
-            except Exception as error:
-                errors.append(error)
+            else:
+                try:
+                    if not self.vehicle.destroy():
+                        raise RuntimeError("CARLA could not destroy the owned vehicle")
+                    self._own_vehicle = False
+                    self._stop_pending = False
+                except Exception as error:
+                    errors.append(error)
         if errors:
             raise RuntimeError(
                 "CARLA cleanup failed: " + "; ".join(map(str, errors))
