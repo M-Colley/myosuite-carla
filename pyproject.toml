@@ -39,9 +39,20 @@ lint = ["mypy>=2.4", "ruff>=0.17.7"]
 # Parquet and MCAP exports (myosuite_carla.recording).
 data = ["pandas>=3.1", "pyarrow>=26", "mcap>=1.7"]
 # Vehicle surrogate fitting and human-data comparison.
-analysis = ["scipy>=1.17", "scikit-learn>=1.10", "pandas>=3.1"]
+analysis = [
+    "scipy>=1.17",
+    "scikit-learn>=1.10; python_version >= '3.12'",
+    "scikit-learn>=1.9; python_version < '3.12'",
+    "pandas>=3.1",
+]
 # Policy training with Stable-Baselines3 (training_sb3.py), as in arm_force_driving.
-rl = ["stable-baselines3>=2.9,<3", "scipy>=1.17", "scikit-learn>=1.10", "pandas>=3.1"]
+rl = [
+    "stable-baselines3>=2.9,<3",
+    "scipy>=1.17",
+    "scikit-learn>=1.10; python_version >= '3.12'",
+    "scikit-learn>=1.9; python_version < '3.12'",
+    "pandas>=3.1",
+]
 # embodied-ui devices and engines (myosuite_carla.interfaces); embodied-ui is
 # installed from its repository and uses MuJoCo 3.16 or newer.
 ui = ["embodied-ui>=0.1", "mujoco>=3.16,<5"]
