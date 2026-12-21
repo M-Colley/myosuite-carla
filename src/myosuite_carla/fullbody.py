@@ -657,7 +657,14 @@ def _load_raw_body_spec() -> mujoco.MjSpec:
         or _RAW_BODY_CACHE[1] is not loader
     ):
         with _suppress_empty_prefix_warning():
-            _RAW_BODY_CACHE = (origin, loader, loader("myofullbody"))
+            spec = loader("myofullbody")
+            # Reflexes, strength patterns and recordings use source muscle names.
+            # Normalize the labels once, before settling or pruning the body.
+            source_name = getattr(myo_sim, "source_name", None)
+            if source_name is not None:
+                for actuator in spec.actuators:
+                    actuator.name = source_name(actuator.name)
+            _RAW_BODY_CACHE = (origin, loader, spec)
     return _RAW_BODY_CACHE[2].copy()
 
 

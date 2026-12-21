@@ -66,8 +66,9 @@ def test_one_full_body_model_contains_every_mechanism(driver: Any) -> None:
         source = myo_sim.load_spec("myofullbody").compile()
     muscles = np.count_nonzero(model.actuator_dyntype == mujoco.mjtDyn.mjDYN_MUSCLE)
     assert muscles == model.nu == source.nu
+    source_name = getattr(myo_sim, "source_name", str)
     assert {model.actuator(i).name for i in range(model.nu)} == {
-        source.actuator(i).name for i in range(source.nu)
+        source_name(source.actuator(i).name) for i in range(source.nu)
     }
     for name in (
         "cockpit_throttle_joint",

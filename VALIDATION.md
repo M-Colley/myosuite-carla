@@ -1,5 +1,15 @@
 # Validation record
 
+## Seated driver muscle names on 2026-12-21
+
+The seated driver failed during initialization when the model used renamed muscle actuators. The first missing lookup was `BIClong_r`. The bridge now uses the model package's source name mapping before it builds the muscle groups. This preserves the labels used by reflexes, strength patterns and recordings. The complete and pruned models retained a unique native actuator for each mapped label.
+
+The following command produced one failure, five setup errors and 36 passes on `2220b52`. All 42 checks passed with the mapping on Windows 11 using Python 3.12.13, MuJoCo 3.17.0 and MyoSuite development revision `98837855`.
+
+```shell
+python -m pytest -q tests/test_fullbody.py::test_one_full_body_model_contains_every_mechanism tests/test_model_compatibility.py tests/test_conditions.py --tb=short --disable-warnings
+```
+
 ## Live embodied following on 2026-11-18
 
 The combined embodied human source completed a 12 s following and braking episode on CARLA 1.0. The 114 muscle body executed 600 fixed steps at 50 Hz. The lead began braking at 4 s with a deceleration of 2.5 m/s². The minimum bumper gap was 2.247 m. The maximum absolute lane offset was 0.101 m. The maximum difference between commanded and applied control was 0.00000000745. CARLA reported zero collision contacts. All test actors were removed and the world settings were restored. [Summary and recording checksums](evidence/carla-1.0-embodied-following-2026-11-18/summary.json)
