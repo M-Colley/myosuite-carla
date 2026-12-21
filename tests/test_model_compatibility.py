@@ -126,14 +126,18 @@ def test_seated_body_compiles_and_advances_with_native_muscle_state(
     source_model: Any, seated_model: Any
 ) -> None:
     import mujoco
+    import myo_sim
 
     model, pruned = seated_model
     assert 0 < model.nu <= source_model.nu
     assert (model.nu < source_model.nu) == pruned
     assert np.all(model.actuator_dyntype == int(mujoco.mjtDyn.mjDYN_MUSCLE))
-    assert {model.actuator(i).name for i in range(model.nu)} <= {
-        source_model.actuator(i).name for i in range(source_model.nu)
-    }
+    aliases = getattr(myo_sim, "actuator_aliases", dict)()
+    names = {model.actuator(i).name for i in range(model.nu)}
+    assert {"BIClong_r", "FDP2_l"} <= names
+    native = {aliases.get(name, name) for name in names}
+    assert len(native) == model.nu
+    assert native <= {source_model.actuator(i).name for i in range(source_model.nu)}
     data = mujoco.MjData(model)
     for _ in range(5):
         mujoco.mj_step(model, data)
