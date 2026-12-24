@@ -52,15 +52,19 @@ The package provides:
 
 For a clean Windows PC, follow [NEW_PC_SETUP.md](NEW_PC_SETUP.md) for the CARLA 1.0 package, MyoSuite installation, matching client wheel, server startup and live tests. Use the Python minor version supplied by the server's wheel. Python 3.12 is used for the local validation.
 
-MyoSuite 3.1.0 includes the public `myosuite.core.model_builder.ModelBuilder` API. Install the release with the `myosuite` extra, install the `myo_sim-v0.3` source checkout, and install the matching CARLA wheel:
+MyoSuite 3.1.0 includes the public `myosuite.core.model_builder.ModelBuilder` API. Install the release with the `myosuite` extra, install the `myo_sim-v0.3` source checkout at the pinned commit `81a3a08b`, and install the matching CARLA wheel:
 
 ```shell
+git clone https://github.com/fl0fischer/myo_sim-v0.3 ../myo_sim-v0.3
+git -C ../myo_sim-v0.3 checkout --detach 81a3a08b
 python -m pip install -c constraints/myosuite-3.1.txt "myosuite==3.1.0" -e ".[myosuite,test,data,analysis]"
 python -m pip install --no-deps -e ../myo_sim-v0.3
 python -m pip install /path/to/CARLA-1.0/PythonAPI/carla/dist/<matching-wheel>.whl
 ```
 
-For MyoSuite development, keep its source checkout separate and install it into the same environment with the `myo_sim-v0.3` source checkout:
+The pin is needed because `myo_sim-v0.3` commit `b8b308d9` deleted the elbow and finger models. MyoSuite 3.1.0 and current `dev` still look for them and stop with `Cannot resolve fragment 'elbow'`. Remove the pin when MyoSuite no longer looks for these models. Access to the repository may need an invitation from its owner.
+
+For MyoSuite development, keep its source checkout separate and install it into the same environment with the pinned `myo_sim-v0.3` source checkout:
 
 ```shell
 git clone --branch dev https://github.com/MyoHub/myosuite.git ../myosuite
