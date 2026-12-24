@@ -261,6 +261,18 @@ def test_runtime_guard_rejects_myo_sim_older_than_03(
             _load_raw_body_spec()
 
 
+def test_runtime_guard_names_the_missing_glenohumeral_modules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from myosuite_carla import _myo_sim
+
+    release = ModuleType("myo_sim")
+    release.__version__ = "0.3.0"
+    monkeypatch.setattr(_myo_sim.importlib.util, "find_spec", lambda name: None)
+    with pytest.raises(RuntimeError, match="gh_kinematics"):
+        _myo_sim.check_myo_sim_module(release)
+
+
 def test_glenohumeral_shoulder_posture_override_rotates_humerus(
     source_model: Any,
 ) -> None:
