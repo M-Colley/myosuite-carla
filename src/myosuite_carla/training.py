@@ -340,10 +340,19 @@ class DrivingTaskWrapper(gym.Wrapper[Any, Any, Any, Any]):
             raise ValueError(f"mode must be one of {MODES}")
         default_fields, default_scale = MODE_FIELDS[mode]
         fields = tuple(fields or default_fields)
-        residual_scale = tuple(residual_scale or default_scale)
         allowed = default_fields if mode == "demand" else tuple(INTENT_BOUNDS)
         if set(fields) - set(allowed) or not fields:
             raise ValueError(f"fields must be drawn from {allowed}")
+        defaults = dict(zip(default_fields, default_scale))
+        if mode == "direct":
+            # Each field is mapped to its bounds; the scale is not used.
+            defaults = dict.fromkeys(INTENT_BOUNDS, 1.0)
+        elif len(fields) == len(default_scale):
+            # A finger has no default of its own and takes the one at its position.
+            defaults = {**dict(zip(fields, default_scale)), **defaults}
+        residual_scale = tuple(
+            residual_scale or (defaults[name] for name in fields if name in defaults)
+        )
         if len(residual_scale) != len(fields):
             raise ValueError("residual_scale needs one value per field")
         self.sampler = sampler
