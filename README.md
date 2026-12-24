@@ -6,9 +6,9 @@ driver to a **CARLA 1.0 / Unreal Engine 5.8** vehicle. Muscles move the limbs;
 limbs contact passive pedals and a steering wheel; measured mechanism travel or
 contact force becomes `carla.VehicleControl`. CARLA simulates the vehicle.
 
-**Compatibility target:** Python 3.11+, MuJoCo 3.16 through 4.x, MyoSuite 3.1.0 or current `dev` paired with `myo-sim >= 0.3.0`, and CARLA 1.0 (including [`citysample-carla` 1.6.0](https://github.com/M-Colley/citysample-carla/releases/tag/v1.6.0)) with its matching Python client. [VALIDATION.md](VALIDATION.md) records exact dependency versions, imported runtime paths, offline results and live measurements.
+**Compatibility target:** Python 3.11+, MuJoCo 3.16 through 4.x, MyoSuite 3.1.0 or current `dev` paired with the `myo_sim-v0.3` source checkout, and CARLA 1.0 (including [`citysample-carla` 1.6.0](https://github.com/M-Colley/citysample-carla/releases/tag/v1.6.0)) with its matching Python client. [VALIDATION.md](VALIDATION.md) records exact dependency versions, imported runtime paths, offline results and live measurements.
 
-Musculoskeletal drivers require `myo-sim >= 0.3.0` and reject earlier `0.2.x` releases at runtime. On `myo-sim` 0.3, `myofullbody` provides 572 actuators (570 muscles and 2 intra-abdominal pressure unloaders; `FullBodyDriverConfig.fast()` retains 134 driving muscles) and gimbal-lock-free `gh_joint_{r,l}` glenohumeral ball joints locked from clinical Holzbaur shoulder posture coordinates.
+Musculoskeletal drivers require the `myo_sim-v0.3` source checkout and reject earlier `0.2.x` releases at runtime. The public PyPI release `myo-sim` 0.3.0 has the same version number but does not include the glenohumeral ball joints or `myo_sim.compliant`, so it is rejected too. On `myo-sim` 0.3, `myofullbody` provides 572 actuators (570 muscles and 2 intra-abdominal pressure unloaders; `FullBodyDriverConfig.fast()` retains 134 driving muscles) and gimbal-lock-free `gh_joint_{r,l}` glenohumeral ball joints locked from clinical Holzbaur shoulder posture coordinates.
 
 Live validation passed against the official CARLA 1.0 package with a physics only server (`-nullrhi`). The complete primary suite passed 546 tests with one optional OpenSim skip. The MyoSuite development snapshot also passed all four live tests. The 416 muscle body passed all 13 driving checks. Applied controls, frame timing, actor cleanup and world restoration passed. The [retained evidence](evidence/carla-1.0-myosuite-3.1-2026-11-17/summary.json) identifies the exact package, client wheel and dependency sources.
 
@@ -52,7 +52,7 @@ The package provides:
 
 For a clean Windows PC, follow [NEW_PC_SETUP.md](NEW_PC_SETUP.md) for the CARLA 1.0 package, MyoSuite installation, matching client wheel, server startup and live tests. Use the Python minor version supplied by the server's wheel. Python 3.12 is used for the local validation.
 
-MyoSuite 3.1.0 includes the public `myosuite.core.model_builder.ModelBuilder` API. Install the release with the `myosuite` extra, install `myo-sim >= 0.3.0`, and install the matching CARLA wheel:
+MyoSuite 3.1.0 includes the public `myosuite.core.model_builder.ModelBuilder` API. Install the release with the `myosuite` extra, install the `myo_sim-v0.3` source checkout, and install the matching CARLA wheel:
 
 ```shell
 python -m pip install -c constraints/myosuite-3.1.txt "myosuite==3.1.0" -e ".[myosuite,test,data,analysis]"
@@ -60,7 +60,7 @@ python -m pip install --no-deps -e ../myo_sim-v0.3
 python -m pip install /path/to/CARLA-1.0/PythonAPI/carla/dist/<matching-wheel>.whl
 ```
 
-For MyoSuite development, keep its source checkout separate and install it into the same environment with `myo-sim >= 0.3.0`:
+For MyoSuite development, keep its source checkout separate and install it into the same environment with the `myo_sim-v0.3` source checkout:
 
 ```shell
 git clone --branch dev https://github.com/MyoHub/myosuite.git ../myosuite

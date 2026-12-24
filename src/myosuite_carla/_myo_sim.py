@@ -42,9 +42,16 @@ def check_myo_sim_module(module: Any) -> Any:
         raise RuntimeError(
             f"myosuite-carla only supports myo-sim >= 0.3.0, got {ver!r}"
         )
-    if parsed is None or parsed < MIN_MYO_SIM_VERSION or not _has_v03_modules(module):
+    if parsed is None or parsed < MIN_MYO_SIM_VERSION:
         raise RuntimeError(
             f"myosuite-carla only supports myo-sim >= 0.3.0, got {ver!r}"
+        )
+    if not _has_v03_modules(module):
+        raise RuntimeError(
+            f"myo-sim {ver} lacks the glenohumeral ball joints that myosuite-carla "
+            "needs (myo_sim.physics.gh_kinematics, myo_sim.compliant). The PyPI "
+            "release 0.3.0 does not include them; install the myo_sim-v0.3 source "
+            "checkout described in the README."
         )
     return module
 
