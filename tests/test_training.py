@@ -140,6 +140,12 @@ def test_sampler_draws_every_stage_and_respects_the_curriculum() -> None:
         ScenarioSampler(("free", "unknown"))
 
 
+@pytest.mark.parametrize("name", ["lead_braking", "lead_vehicle_braking", "Free"])
+def test_sampler_rejects_an_unknown_stage_name(name: str) -> None:
+    with pytest.raises(ValueError, match="drawn from"):
+        ScenarioSampler().sample(np.random.default_rng(0), name)
+
+
 def test_vehicle_perturbation_stays_within_its_spread() -> None:
     base = carla_nissan_patrol()
     rng = np.random.default_rng(1)
