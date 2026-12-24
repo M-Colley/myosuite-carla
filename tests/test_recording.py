@@ -155,6 +155,31 @@ def test_recorder_rejects_changing_fields_and_empty_use() -> None:
         )
 
 
+def test_rejected_frame_leaves_the_body_arrays_unchanged() -> None:
+    model = mujoco.MjModel.from_xml_string(MODEL)
+    data = mujoco.MjData(model)
+    recorder = DriveRecorder()
+    telemetry = _telemetry(1, 0.0, 0.0)
+    recorder.add(0.02, telemetry, command={}, model=model, data=data)
+    with pytest.raises(ValueError, match="same fields"):
+        recorder.add(0.04, telemetry, command={}, phase="brake", model=model, data=data)
+    recording = recorder.recording()
+    assert len(recording) == 1
+    assert recording.coordinates.shape == (1, 2)
+    assert recording.activation.shape == recording.force.shape == (1, 2)
+
+
+def test_rejected_frame_adds_no_body_to_a_recording_without_one() -> None:
+    model = mujoco.MjModel.from_xml_string(MODEL)
+    data = mujoco.MjData(model)
+    recorder = DriveRecorder()
+    telemetry = _telemetry(1, 0.0, 0.0)
+    recorder.add(0.02, telemetry, command={})
+    with pytest.raises(ValueError, match="same fields"):
+        recorder.add(0.04, telemetry, command={}, model=model, data=data)
+    assert recorder.recording().joints == ()
+
+
 def test_save_and_load_round_trip_with_units(tmp_path: Path) -> None:
     recording = _recorded()
     written = recording.save(tmp_path)

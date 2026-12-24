@@ -409,17 +409,23 @@ class DriveRecorder:
         row.update(_vehicle_columns(vehicle))
         for key, value in (mechanics or {}).items():
             row["mech_" + key] = float(value)
+        body = None
         if self.body and data is not None:
             if model is None:
                 raise ValueError("model is required to record body state")
-            self._add_body(model, data, row)
+            body = self._read_body(model, data, row)
         if self._rows and row.keys() != self._rows[0].keys():
             raise ValueError("Every frame must record the same fields")
         self._rows.append(row)
+        if body is not None:
+            coordinates, activation, force = body
+            self._coordinates.append(coordinates)
+            self._activation.append(activation)
+            self._force.append(force)
 
-    def _add_body(
+    def _read_body(
         self, model: mujoco.MjModel, data: mujoco.MjData, row: dict[str, Any]
-    ) -> None:
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
         if self._body_layout is None:
             hinge = int(mujoco.mjtJoint.mjJNT_HINGE)
             scalar = (hinge, int(mujoco.mjtJoint.mjJNT_SLIDE))
@@ -447,11 +453,11 @@ class DriveRecorder:
             )
         _, _, qposadr, _, muscles, actadr = self._body_layout
         activation = np.asarray(data.act[actadr], dtype=float).copy()
-        self._coordinates.append(np.asarray(data.qpos[qposadr], dtype=float).copy())
-        self._activation.append(activation)
+        coordinates = np.asarray(data.qpos[qposadr], dtype=float).copy()
         # MuJoCo reports muscle tension as negative actuator force.
-        self._force.append(-np.asarray(data.actuator_force[muscles], dtype=float))
+        force = -np.asarray(data.actuator_force[muscles], dtype=float)
         row["effort_sum_activation_squared"] = float(np.sum(activation**2))
+        return coordinates, activation, force
 
     def __len__(self) -> int:
         return len(self._rows)
