@@ -176,6 +176,8 @@ class ScenarioSampler:
         """Draw a scenario of ``name`` or of a random unlocked stage."""
         config = self.config
         kind = name or str(rng.choice(self.stages[: self.stage + 1]))
+        if kind not in STAGES:
+            raise ValueError(f"name must be drawn from {STAGES}, got {kind!r}")
         speed = float(rng.uniform(*config.speed))
         duration = config.duration
         if kind == "follow" and self.trials:
