@@ -7,6 +7,7 @@ import runpy
 from pathlib import Path
 from typing import Any
 
+import gymnasium as gym
 import numpy as np
 import pytest
 
@@ -16,6 +17,7 @@ from myosuite_carla.scenario import LeadVehicle, ScenarioMonitor, lead_vehicle_b
 from myosuite_carla.training import (
     MODES,
     STAGES,
+    DrivingTaskWrapper,
     ScenarioSampler,
     curved_lane,
     perturb_vehicle,
@@ -328,3 +330,27 @@ def test_following_reports_use_resolved_footprint_fronts(
         np.testing.assert_allclose(reported.gap, info["scenario"]["gap_m"], atol=1e-9)
         np.testing.assert_allclose(reported.leader_speed, 0.0, atol=1e-9)
         assert reported.group_id == scenario.source_group
+
+
+class _SpacesOnly(gym.Env):
+    dt = 0.02
+    vehicle = None
+    observation_names = ("speed_mps",)
+    observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+
+
+@pytest.mark.parametrize(
+    ("mode", "fields", "scale"),
+    [
+        ("demand", ("steer", "acceleration"), (0.2, 2.0)),
+        ("demand", ("steer",), (0.2,)),
+        ("intent", ("steer", "right_foot", "left_foot"), (0.1, 0.02, 0.05)),
+        ("intent", ("steer", "gear_finger", "right_foot"), (0.1, 0.05, 0.02)),
+        ("direct", ("steer", "gear_finger"), (1.0, 1.0)),
+    ],
+)
+def test_default_residual_scale_follows_the_field_names(
+    mode: str, fields: tuple[str, ...], scale: tuple[float, ...]
+) -> None:
+    wrapper = DrivingTaskWrapper(_SpacesOnly(), mode=mode, fields=fields)
+    np.testing.assert_array_equal(wrapper.scale, scale)
