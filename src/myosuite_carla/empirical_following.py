@@ -225,7 +225,7 @@ class FollowingProtocol:
                 errors.append(
                     [float(np.sqrt(np.mean(residual**2))), float(np.mean(residual))]
                 )
-            means = np.mean(errors, axis=0)
+            means = np.asarray(errors).mean(axis=0)
             summaries[group] = dict(zip(METRICS, map(float, means)))
         return summaries
 

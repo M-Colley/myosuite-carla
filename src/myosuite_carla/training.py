@@ -189,11 +189,13 @@ class ScenarioSampler:
             times = np.arange(0.0, duration + 0.5, 0.5)
             phases = rng.uniform(0, 2 * math.pi, 3)
             periods = rng.uniform(4.0, 15.0, 3)
-            profile = speed + sum(
+            waves = [
                 rng.uniform(0.5, 2.0) * np.sin(2 * math.pi * times / period + phase)
                 for period, phase in zip(periods, phases)
+            ]
+            profile = np.clip(
+                speed + np.sum(waves, axis=0), 0.0, config.speed[1] + 2.0
             )
-            profile = np.clip(profile, 0.0, config.speed[1] + 2.0)
             lead = LeadVehicle(
                 gap=float(rng.uniform(*config.lead_gap)),
                 speed=float(profile[0]),
