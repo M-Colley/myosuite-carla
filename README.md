@@ -6,7 +6,7 @@ driver to a **CARLA 1.0 / Unreal Engine 5.8** vehicle. Muscles move the limbs;
 limbs contact passive pedals and a steering wheel; measured mechanism travel or
 contact force becomes `carla.VehicleControl`. CARLA simulates the vehicle.
 
-**Compatibility target:** Python 3.11+, MuJoCo 3.16 through 4.x, MyoSuite 3.1.0 or current `dev` paired with the `myo_sim-v0.3` source checkout, and CARLA 1.0 (including [`citysample-carla` 1.6.0](https://github.com/M-Colley/citysample-carla/releases/tag/v1.6.0)) with its matching Python client. [VALIDATION.md](VALIDATION.md) records exact dependency versions, imported runtime paths, offline results and live measurements.
+**Compatibility target:** Python 3.11+, MuJoCo 3.16 through 4.x, MyoSuite 3.2.0 or current `dev` paired with the `myo_sim-v0.3` source checkout, and CARLA 1.0 (including [`citysample-carla` 1.6.0](https://github.com/M-Colley/citysample-carla/releases/tag/v1.6.0)) with its matching Python client. [VALIDATION.md](VALIDATION.md) records exact dependency versions, imported runtime paths, offline results and live measurements.
 
 Musculoskeletal drivers require the `myo_sim-v0.3` source checkout and reject earlier `0.2.x` releases at runtime. The public PyPI release `myo-sim` 0.3.0 has the same version number but does not include the glenohumeral ball joints or `myo_sim.compliant`, so it is rejected too. On `myo-sim` 0.3, `myofullbody` provides 572 actuators (570 muscles and 2 intra-abdominal pressure unloaders; `FullBodyDriverConfig.fast()` retains 134 driving muscles) and gimbal-lock-free `gh_joint_{r,l}` glenohumeral ball joints locked from clinical Holzbaur shoulder posture coordinates.
 
@@ -52,29 +52,29 @@ The package provides:
 
 For a clean Windows PC, follow [NEW_PC_SETUP.md](NEW_PC_SETUP.md) for the CARLA 1.0 package, MyoSuite installation, matching client wheel, server startup and live tests. Use the Python minor version supplied by the server's wheel. Python 3.12 is used for the local validation.
 
-MyoSuite 3.1.0 includes the public `myosuite.core.model_builder.ModelBuilder` API. Install the release with the `myosuite` extra, install the `myo_sim-v0.3` source checkout at the pinned commit `81a3a08b`, and install the matching CARLA wheel:
+MyoSuite 3.2.0 includes the public `myosuite.core.model_builder.ModelBuilder` API. Install the release with the `myosuite` extra, install the `myo_sim-v0.3` source checkout at the pinned commit `81a3a08b`, and install the matching CARLA wheel:
 
 ```shell
 git clone https://github.com/fl0fischer/myo_sim-v0.3 ../myo_sim-v0.3
 git -C ../myo_sim-v0.3 checkout --detach 81a3a08b
-python -m pip install -c constraints/myosuite-3.1.txt "myosuite==3.1.0" -e ".[myosuite,test,data,analysis]"
+python -m pip install "myosuite==3.2.0" -e ".[myosuite,test,data,analysis]"
 python -m pip install --no-deps -e ../myo_sim-v0.3
 python -m pip install /path/to/CARLA-1.0/PythonAPI/carla/dist/<matching-wheel>.whl
 ```
 
-The pin is needed because `myo_sim-v0.3` commit `b8b308d9` deleted the elbow and finger models. MyoSuite 3.1.0 and current `dev` still look for them and stop with `Cannot resolve fragment 'elbow'`. Remove the pin when MyoSuite no longer looks for these models. Access to the repository may need an invitation from its owner.
+The pin is needed because `myo_sim-v0.3` commit `b8b308d9` deleted the elbow and finger models. MyoSuite 3.2.0 and current `dev` still look for them and stop with `Cannot resolve fragment 'elbow'`. Remove the pin when MyoSuite no longer looks for these models. Access to the repository may need an invitation from its owner.
 
 For MyoSuite development, keep its source checkout separate and install it into the same environment with the pinned `myo_sim-v0.3` source checkout:
 
 ```shell
 git clone --branch dev https://github.com/MyoHub/myosuite.git ../myosuite
-python -m pip install -c constraints/myosuite-3.1.txt -e ../myosuite -e ".[myosuite,test,data,analysis]"
+python -m pip install -e ../myosuite -e ".[myosuite,test,data,analysis]"
 python -m pip install --no-deps -e ../myo_sim-v0.3
 ```
 
-The standalone bridge supports Python 3.11+, MuJoCo 3.16 through major version 4, and Gymnasium 1.x. MyoSuite 3.1 requires MuJoCo 3, so `constraints/myosuite-3.1.txt` holds MuJoCo at `>=3.16,<4` and keeps `mjviser` below 0.0.17. That viewer release installs `mujoco-core` 4 into the same module namespace as MuJoCo 3, and a fresh unconstrained MyoSuite 3.1 installation reproduced this conflict. CI checks the imported MuJoCo version against its installed distribution across both MuJoCo 3 and MuJoCo 4 tracks.
+The standalone bridge supports Python 3.11+, MuJoCo 3.16 through major version 4, and Gymnasium 1.x. MyoSuite 3.2 requires MuJoCo 3 and keeps `mjviser` below 0.0.17. That viewer release installs `mujoco-core` 4 into the same module namespace as MuJoCo 3. MyoSuite 3.1 did not exclude it, so an older environment can contain both. CI checks the imported MuJoCo version against its installed distribution across both MuJoCo 3 and MuJoCo 4 tracks.
 
-An environment that already contains `mujoco-core` needs its overlapping files removed and MuJoCo 3 restored after applying the constrained installation:
+An environment that already contains `mujoco-core` needs its overlapping files removed and MuJoCo 3 restored after the update:
 
 ```shell
 python -m pip uninstall -y mujoco-core

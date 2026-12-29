@@ -1,31 +1,31 @@
 # Test MyoSuite–CARLA on a fresh Windows PC
 
-## CARLA 1.0 and MyoSuite 3.1
+## CARLA 1.0 and MyoSuite 3.2
 
-The current integration targets the [CARLA 1.0 Windows release](https://github.com/carla-simulator/carla/releases/tag/1.0), published on 2026-11-17. The simulator uses Unreal Engine 5.8. Its Python client is bundled in the same package. MyoSuite 3.1.0 supplies the public model builder and uses `myo-sim` 0.2.5. Python 3.12 is used for the local installation and tests.
+The current integration targets the [CARLA 1.0 Windows release](https://github.com/carla-simulator/carla/releases/tag/1.0), published on 2026-11-17. The simulator uses Unreal Engine 5.8. Its Python client is bundled in the same package. MyoSuite 3.2.0 supplies the public model builder and installs `myo-sim` 0.3.0 from PyPI. The musculoskeletal drivers need the `myo_sim-v0.3` checkout instead (see the [README](README.md#install)). Python 3.12 is used for the local installation and tests.
 
-Create an isolated environment in the bridge checkout. During review, use the upgrade branch:
+Create an isolated environment in the bridge checkout:
 
 ```powershell
 $workRoot = 'C:\sim'
 New-Item -ItemType Directory -Force $workRoot | Out-Null
 Set-Location $workRoot
-git clone --branch codex/carla-1-myosuite-31 https://github.com/M-Colley/myosuite-carla.git
+git clone https://github.com/M-Colley/myosuite-carla.git
 Set-Location "$workRoot\myosuite-carla"
 py -3.12 -m venv .venv
 $python = (Resolve-Path '.venv\Scripts\python.exe').Path
 & $python -m pip install --upgrade pip
-& $python -m pip install -c constraints/myosuite-3.1.txt 'myosuite==3.1.0' -e '.[myosuite,test,lint,data,analysis,video]'
+& $python -m pip install 'myosuite==3.2.0' -e '.[myosuite,test,lint,data,analysis,video]'
 & $python -m pip check
 & $python -c "import importlib.metadata as m,mujoco; from myosuite.core.model_builder import ModelBuilder; print(m.version('myosuite'),m.version('myo-sim'),mujoco.__version__); assert mujoco.__version__ == m.version('mujoco')"
 & $python -m pytest tests -q
 ```
 
-The constraint excludes `mjviser` 0.0.17. Its `mujoco-core` dependency installs MuJoCo 4 into the same module directory as MuJoCo 3. An environment that already contains this dependency requires the following repair after the constrained installation:
+MyoSuite 3.2 excludes `mjviser` 0.0.17. Its `mujoco-core` dependency installs MuJoCo 4 into the same module directory as MuJoCo 3. An environment that already contains this dependency requires the following repair after the update:
 
 ```powershell
 & $python -m pip uninstall -y mujoco-core
-& $python -m pip install --force-reinstall --no-deps 'mujoco>=3.6,<4'
+& $python -m pip install --force-reinstall --no-deps 'mujoco>=3.16,<4'
 & $python -c "import importlib.metadata as m,mujoco; print(mujoco.__version__); assert mujoco.__version__ == m.version('mujoco')"
 & $python -m pip check
 ```
