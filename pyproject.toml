@@ -30,10 +30,9 @@ Repository = "https://github.com/M-Colley/myosuite-carla"
 Issues = "https://github.com/M-Colley/myosuite-carla/issues"
 
 [project.optional-dependencies]
-# The public CPU model builder is available in the 3.1 release and current dev.
+# The public CPU model builder is available in the 3.2 release and current dev.
 # Runtime enforces myo-sim >= 0.3.0; install myo-sim >= 0.3.0 alongside MyoSuite.
-# mjviser 0.0.17 installs mujoco-core 4 into the same namespace as MuJoCo 3.
-myosuite = ["myosuite>=3.1,<4", "mjviser<0.0.17"]
+myosuite = ["myosuite>=3.2,<4"]
 test = ["pytest>=9.2", "pytest-cov>=7.1", "build>=1.6"]
 lint = ["mypy>=2.4", "ruff>=0.17.7"]
 # Parquet and MCAP exports (myosuite_carla.recording).
